@@ -186,54 +186,57 @@ def _extract_rgb_frames(
 def _crop_faces_from_frames(
     frames: list[np.ndarray],
     target_size: int = 224,
+    margin_ratio: float = 0.2,
 ) -> list[np.ndarray]:
-    """Detect and crop primary face per frame using facenet-pytorch MTCNN or OpenCV Haar."""
+    """Detect and crop primary face per frame using OpenCV Haar cascades (no facenet-pytorch)."""
     if not frames:
         return []
 
-    # 1. Prefer facenet-pytorch MTCNN when installed (GPU-accelerated on Modal)
-    try:
-        from facenet_pytorch import MTCNN  # type: ignore[import-not-found]
-        from PIL import Image  # type: ignore[import-not-found]
-
-        device = _get_device()
-        mtcnn = MTCNN(keep_all=False, device=device)
-        crops: list[np.ndarray] = []
-        for frame in frames:
-            img = Image.fromarray(frame)
-            boxes, _ = mtcnn.detect(img)
-            if boxes is None or len(boxes) == 0:
-                continue
-            x1, y1, x2, y2 = [int(v) for v in boxes[0]]
-            h, w, _ = frame.shape
-            x1, y1 = max(0, x1), max(0, y1)
-            x2, y2 = min(w, x2), min(h, y2)
-            if x2 - x1 < 16 or y2 - y1 < 16:
-                continue
-            crop = img.crop((x1, y1, x2, y2)).resize((target_size, target_size))
-            crops.append(np.asarray(crop, dtype=np.uint8))
-        return crops
-    except ImportError:
-        pass
-
-    # 2. Fallback to OpenCV Haar cascade if opencv-python-headless is available
     try:
         import cv2  # type: ignore[import-not-found]
-
-        cascade_path = Path(cv2.data.haarcascades) / "haarcascade_frontalface_default.xml"
-        detector = cv2.CascadeClassifier(str(cascade_path))
-        crops = []
-        for frame in frames:
-            gray = cv2.cvtColor(frame, cv2.COLOR_RGB2GRAY)
-            faces = detector.detectMultiScale(gray, scaleFactor=1.1, minNeighbors=5, minSize=(32, 32))
-            if len(faces) == 0:
-                continue
-            x, y, fw, fh = max(faces, key=lambda b: b[2] * b[3])
-            crop = cv2.resize(frame[y : y + fh, x : x + fw], (target_size, target_size))
-            crops.append(crop)
-        return crops
     except ImportError:
         return []
+
+    cascade_dir = Path(cv2.data.haarcascades)
+    detectors = [
+        cv2.CascadeClassifier(str(cascade_dir / name))
+        for name in (
+            "haarcascade_frontalface_default.xml",
+            "haarcascade_frontalface_alt2.xml",
+        )
+        if (cascade_dir / name).is_file()
+    ]
+    if not detectors:
+        return []
+
+    crops: list[np.ndarray] = []
+    for frame in frames:
+        gray = cv2.cvtColor(frame, cv2.COLOR_RGB2GRAY)
+        faces: Any = ()
+        for detector in detectors:
+            faces = detector.detectMultiScale(
+                gray,
+                scaleFactor=1.1,
+                minNeighbors=5,
+                minSize=(32, 32),
+            )
+            if len(faces) > 0:
+                break
+        if len(faces) == 0:
+            continue
+        x, y, fw, fh = max(faces, key=lambda b: b[2] * b[3])
+        h, w, _ = frame.shape
+        pad_x = int(fw * margin_ratio)
+        pad_y = int(fh * margin_ratio)
+        x1 = max(0, x - pad_x)
+        y1 = max(0, y - pad_y)
+        x2 = min(w, x + fw + pad_x)
+        y2 = min(h, y + fh + pad_y)
+        if x2 - x1 < 16 or y2 - y1 < 16:
+            continue
+        crop = cv2.resize(frame[y1:y2, x1:x2], (target_size, target_size))
+        crops.append(crop)
+    return crops
 
 
 class AASISTAdapter:

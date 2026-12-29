@@ -41,7 +41,6 @@ image = (
         "einops>=0.8.0",
         "fvcore>=0.1.5",
         "opencv-python-headless>=4.10.0",
-        "facenet-pytorch>=2.6.0",
         "soundfile>=0.12.1",
         "pyyaml>=6.0.2",
         "timm>=1.0.0",
