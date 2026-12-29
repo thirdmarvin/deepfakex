@@ -42,6 +42,8 @@ def _get_adapters() -> tuple[FTCNAdapter, Wav2Vec2VoiceAdapter]:
         os.environ.get("AASIST_CHECKPOINT", ""),
         os.environ.get("WAV2VEC2_VOICE_MODEL", ""),
         os.environ.get("WAV2VEC2_CACHE_DIR", ""),
+        os.environ.get("XLSR_SLS_MODEL", ""),
+        os.environ.get("VOICE_ENSEMBLE_PRIMARY_WEIGHT", ""),
     )
     if _ADAPTER_CACHE.get("key") != cache_key:
         ftcn, voice = create_adapters_from_env()
@@ -62,6 +64,9 @@ def _worker_capabilities() -> dict[str, Any]:
     legacy_aasist_ready = bool(
         getattr(voice, "legacy_aasist", None) and voice.legacy_aasist.is_ready()
     )
+    xlsr_sls_ready = bool(
+        getattr(voice, "xlsr_sls", None) and voice.xlsr_sls.is_ready()
+    )
     return {
         "torch_installed": torch is not None,
         "cuda_available": cuda_available,
@@ -71,6 +76,8 @@ def _worker_capabilities() -> dict[str, Any]:
             "ftcn_ready": ftcn.is_ready(),
             "wav2vec2_voice_ready": voice.is_ready(),
             "wav2vec2_voice_model": getattr(voice, "model_id", "") or None,
+            "xlsr_sls_ready": xlsr_sls_ready,
+            "voice_ensemble_primary_weight": getattr(voice, "ensemble_primary_weight", None),
             "legacy_aasist_ready": legacy_aasist_ready,
             "lipinc_ready": bool(lipinc_ckpt and Path(lipinc_ckpt).is_file()),
             "saraab_configured": bool(saraab_repo),

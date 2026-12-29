@@ -140,3 +140,43 @@ def test_evaluate_ensemble_grid_ranks_zero_mobile_fpr_with_higher_tpr_first() ->
     assert top["fpr_at_cutoff"]["mobile_real"] == 0.0
     assert top["fpr_at_cutoff"]["clean_real"] == 0.0
     assert top["tpr_fake_at_cutoff"] == 1.0
+
+
+def test_wav2vec2_xlsr_weighted_ensemble_075_025_and_fallback(tmp_path: Path) -> None:
+    clip = _make_audio_clip(tmp_path / "ensemble_test.wav")
+    media = parse_ffprobe_metadata(run_ffprobe(clip), include_raw=False)
+
+    class _FakeXLSR:
+        model_id = "SpeechAntiSpoofingBenchmarks/XLSR-SLS"
+
+        def is_ready(self) -> bool:
+            return True
+
+        def score_pcm(self, pcm):
+            return 0.92
+
+    adapter = Wav2Vec2VoiceAdapter(
+        model_id=DEFAULT_WAV2VEC2_VOICE_MODEL,
+        xlsr_sls=_FakeXLSR(),  # type: ignore[arg-type]
+        ensemble_primary_weight=0.75,
+    )
+    adapter.device = "cuda"
+    adapter._load_model = lambda: object()  # type: ignore[method-assign]
+    adapter._score_primary_pcm = lambda wav, model: 0.60  # type: ignore[method-assign]
+
+    sig, _ = adapter.infer(clip, media)
+    assert sig.status == "ok"
+    assert sig.backend == "modal_gpu:cuda:wav2vec2_xlsr_ensemble"
+    # 0.75 * 0.60 + 0.25 * 0.92 = 0.45 + 0.23 = 0.68
+    assert sig.fake_probability == 0.68
+    assert sig.metrics["wav2vec2_score"] == 0.60
+    assert sig.metrics["xlsr_sls_score"] == 0.92
+    assert sig.metrics["ensemble_mode"] == "weighted"
+    assert sig.metrics["primary_weight"] == 0.75
+
+    # If XLSR-SLS is unavailable, gracefully falls back to primary Wav2Vec2 only
+    adapter.xlsr_sls = None
+    sig_primary, _ = adapter.infer(clip, media)
+    assert sig_primary.backend == "modal_gpu:cuda:wav2vec2_voice"
+    assert sig_primary.fake_probability == 0.60
+
