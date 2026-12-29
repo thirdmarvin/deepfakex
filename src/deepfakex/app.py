@@ -37,8 +37,13 @@ MAX_CHUNK_BYTES = int(os.environ.get("DEEPFAKEX_MAX_CHUNK_BYTES", str(25 * 1024 
 def get_outputs_dir() -> Path:
     configured = os.environ.get("DEEPFAKEX_OUTPUTS_DIR")
     outputs_dir = Path(configured) if configured else DEFAULT_REPO_ROOT / "outputs"
-    outputs_dir.mkdir(parents=True, exist_ok=True)
-    return outputs_dir
+    try:
+        outputs_dir.mkdir(parents=True, exist_ok=True)
+        return outputs_dir
+    except OSError:
+        fallback = Path(tempfile.gettempdir()) / "deepfakex_outputs"
+        fallback.mkdir(parents=True, exist_ok=True)
+        return fallback
 
 
 app = FastAPI(
