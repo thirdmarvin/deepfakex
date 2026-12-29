@@ -1,0 +1,65 @@
+{
+  "project": "DeepfakeX Challenge — Standalone Dual-Mode Plan",
+  "deadline": "2027-01-30",
+  "standalone_rule": "No HunterShield UI/code edits during build; integrate via opt-in API only after challenge submission.",
+  "tracks": [
+    "Deepfake Detection & Analysis",
+    "Content Authenticity & Verification"
+  ],
+  "regional_reference": {
+    "model": "DESC SARAAB (announced GISEC Global 2026; check Hugging Face / developer release status before pinning)",
+    "benchmark_note": "Short-clip (~7s) triage alongside full-file evidence dossiers"
+  },
+  "phases": [
+    {
+      "phase": 1,
+      "name": "Local Setup & Stress Set",
+      "window": "Days 1-5",
+      "workspace": "C:\\deepfakex",
+      "actions": [
+        "Create samples/{real,fake,compressed}, outputs, src",
+        "Collect small real/fake set + WhatsApp/social re-compressed copies (CRF 32, 720p max)",
+        "Run FastAPI /analyze skeleton for SHA-256 hash + ffprobe metadata"
+      ]
+    },
+    {
+      "phase": 2,
+      "name": "GPU Forensics & Provenance",
+      "window": "Days 6-14",
+      "backend": [
+        "Modal",
+        "RunPod",
+        "Cloud Run GPU"
+      ],
+      "actions": [
+        "Add C2PA/metadata provenance checker",
+        "Wire PyTorch video/face, audio spectrogram, and lip-sync checks",
+        "Emit calibrated dossier with explicit inconclusive band"
+      ]
+    },
+    {
+      "phase": 3,
+      "name": "Live Chunk Triage Add-On",
+      "window": "Days 15-22",
+      "actions": [
+        "Add WebSocket or /analyze-chunk for 3-7s authorized streams (WebRTC/meeting/replay)",
+        "Separate fast triage badges from post-call evidence dossiers"
+      ]
+    },
+    {
+      "phase": 4,
+      "name": "Evaluation, Demo & Submission",
+      "window": "Days 23-30",
+      "actions": [
+        "Hold out unseen generator/compressed test split (keep DeepFake-Eval-2024 strictly for evaluation)",
+        "Record 60s demo: live chunk alert -> full dossier -> compressed inconclusive case",
+        "Verify official rules, eligibility, and portal before uploading"
+      ]
+    }
+  ],
+  "future_huntershield_bridge": {
+    "enabled": false,
+    "mode": "opt-in API behind Fake-Face/Voice Guard",
+    "live_scope": "User-initiated authorized streams only; no silent cellular call tapping"
+  }
+}

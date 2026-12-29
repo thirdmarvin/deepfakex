@@ -1,0 +1,29 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+*.egg-info/
+.pytest_cache/
+
+# OS / IDE
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Media samples & generated dossiers (keep directory structure via .gitkeep)
+samples/real/*
+!samples/real/.gitkeep
+samples/fake/*
+!samples/fake/.gitkeep
+samples/compressed/*
+!samples/compressed/.gitkeep
+outputs/*
+!outputs/.gitkeep
+
+# Environment secrets
+.env
+.env.*
+!.env.example
