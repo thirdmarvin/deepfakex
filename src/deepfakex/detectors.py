@@ -109,11 +109,22 @@ def analyze_compression_quality(media: ContainerMetadata) -> DetectorSignal:
 
     if media.audio_streams:
         aud = media.audio_streams[0]
+        audio_codec = (aud.codec_name or "").lower()
+        lossy_audio = audio_codec in {"aac", "opus", "mp3", "amr_nb", "amr_wb", "vorbis"}
+        social_compressed_audio = bool(
+            lossy_audio and (aud.bit_rate is None or aud.bit_rate <= 128_000)
+        )
+        metrics["audio_codec"] = audio_codec or None
         metrics["audio_bit_rate"] = aud.bit_rate
         metrics["audio_sample_rate"] = aud.sample_rate
+        metrics["lossy_audio"] = lossy_audio
+        metrics["social_compressed_audio"] = social_compressed_audio
         if aud.bit_rate and aud.bit_rate <= 96_000:
-            quality_score -= 0.10
+            quality_score -= 0.15
             degradation_reasons.append(f"low_audio_bitrate({aud.bit_rate}bps)")
+        elif social_compressed_audio:
+            quality_score -= 0.10
+            degradation_reasons.append(f"lossy_social_audio({audio_codec})")
 
     quality_score = round(max(0.1, min(1.0, quality_score)), 4)
     compression_degraded = quality_score < 0.70

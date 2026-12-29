@@ -58,6 +58,11 @@ CHECKPOINT_SOURCES: dict[str, dict[str, str]] = {
         "local_ref_relpath": "",
         "url": "https://github.com/yinglinzheng/FTCN/releases/download/weights/ftcn_tt.pth",
     },
+    "yunet": {
+        "filename": "yunet/face_detection_yunet_2023mar.onnx",
+        "local_ref_relpath": "",
+        "url": "https://github.com/opencv/opencv_zoo/raw/main/models/face_detection_yunet/face_detection_yunet_2023mar.onnx",
+    },
 }
 
 
@@ -185,19 +190,47 @@ def _extract_rgb_frames(
     return [arr[i] for i in range(n_frames)]
 
 
-def _crop_faces_from_frames(
+def _detect_faces_single_pass(
     frames: list[np.ndarray],
-    target_size: int = 224,
-    margin_ratio: float = 0.2,
+    cv2: Any,
+    yunet_path: Path | None,
+    target_size: int,
+    margin_ratio: float,
 ) -> list[np.ndarray]:
-    """Detect and crop primary face per frame using OpenCV Haar cascades (no facenet-pytorch)."""
-    if not frames:
-        return []
+    """Run YuNet (preferred) or OpenCV Haar cascades on a list of RGB frames."""
+    crops: list[np.ndarray] = []
 
-    try:
-        import cv2  # type: ignore[import-not-found]
-    except ImportError:
-        return []
+    if yunet_path and yunet_path.is_file() and hasattr(cv2, "FaceDetectorYN"):
+        h0, w0, _ = frames[0].shape
+        detector = cv2.FaceDetectorYN.create(
+            str(yunet_path),
+            "",
+            (w0, h0),
+            score_threshold=0.55,
+            nms_threshold=0.3,
+            top_k=5,
+        )
+        for frame in frames:
+            h, w, _ = frame.shape
+            detector.setInputSize((w, h))
+            bgr = cv2.cvtColor(frame, cv2.COLOR_RGB2BGR)
+            _, dets = detector.detect(bgr)
+            if dets is None or len(dets) == 0:
+                continue
+            # Pick highest-confidence / largest face box: [x, y, w, h, ..., score]
+            best = max(dets, key=lambda d: float(d[2] * d[3]) * float(d[-1]))
+            x, y, fw, fh = int(best[0]), int(best[1]), int(best[2]), int(best[3])
+            pad_x = int(fw * margin_ratio)
+            pad_y = int(fh * margin_ratio)
+            x1 = max(0, x - pad_x)
+            y1 = max(0, y - pad_y)
+            x2 = min(w, x + fw + pad_x)
+            y2 = min(h, y + fh + pad_y)
+            if x2 - x1 < 16 or y2 - y1 < 16:
+                continue
+            crops.append(cv2.resize(frame[y1:y2, x1:x2], (target_size, target_size)))
+        if crops:
+            return crops
 
     cascade_dir = Path(cv2.data.haarcascades)
     detectors = [
@@ -212,7 +245,6 @@ def _crop_faces_from_frames(
     if not detectors:
         return []
 
-    crops: list[np.ndarray] = []
     for frame in frames:
         gray = cv2.equalizeHist(cv2.cvtColor(frame, cv2.COLOR_RGB2GRAY))
         faces: Any = ()
@@ -237,9 +269,40 @@ def _crop_faces_from_frames(
         y2 = min(h, y + fh + pad_y)
         if x2 - x1 < 16 or y2 - y1 < 16:
             continue
-        crop = cv2.resize(frame[y1:y2, x1:x2], (target_size, target_size))
-        crops.append(crop)
+        crops.append(cv2.resize(frame[y1:y2, x1:x2], (target_size, target_size)))
     return crops
+
+
+def _crop_faces_from_frames(
+    frames: list[np.ndarray],
+    target_size: int = 224,
+    margin_ratio: float = 0.2,
+) -> list[np.ndarray]:
+    """Detect and crop primary face per frame using YuNet (preferred) or Haar, with rotation fallback."""
+    if not frames:
+        return []
+
+    try:
+        import cv2  # type: ignore[import-not-found]
+    except ImportError:
+        return []
+
+    yunet_env = os.environ.get("YUNET_MODEL_PATH", "").strip()
+    yunet_path = Path(yunet_env).expanduser() if yunet_env else None
+
+    crops = _detect_faces_single_pass(frames, cv2, yunet_path, target_size, margin_ratio)
+    if crops:
+        return crops
+
+    # Fallback for sideways mobile clips where WhatsApp stripped rotation metadata
+    probe = frames[:: max(1, len(frames) // 8)][:8]
+    for rot_code in (cv2.ROTATE_90_CLOCKWISE, cv2.ROTATE_90_COUNTERCLOCKWISE):
+        rot_probe = [cv2.rotate(f, rot_code) for f in probe]
+        if _detect_faces_single_pass(rot_probe, cv2, yunet_path, target_size, margin_ratio):
+            rot_all = [cv2.rotate(f, rot_code) for f in frames]
+            return _detect_faces_single_pass(rot_all, cv2, yunet_path, target_size, margin_ratio)
+
+    return []
 
 
 class AASISTAdapter:

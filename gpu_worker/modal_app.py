@@ -65,6 +65,7 @@ image = (
             "DEEPFAKEX_REFS_DIR": REFS_DIR,
             "AASIST_CHECKPOINT": f"{WEIGHTS_MOUNT}/aasist/AASIST.pth",
             "FTCN_CHECKPOINT": f"{WEIGHTS_MOUNT}/ftcn/ftcn_tt.pth",
+            "YUNET_MODEL_PATH": f"{WEIGHTS_MOUNT}/yunet/face_detection_yunet_2023mar.onnx",
         }
     )
     .add_local_dir("src/deepfakex", remote_path="/root/deepfakex")
@@ -80,7 +81,7 @@ weights_vol = modal.Volume.from_name("deepfakex-weights", create_if_missing=True
     timeout=600,
 )
 def sync_weights(force: bool = False) -> dict[str, Any]:
-    """Download/copy FTCN + AASIST checkpoints into /weights, verify non-empty sizes, and commit."""
+    """Download/copy FTCN + AASIST + YuNet checkpoints into /weights, verify non-empty sizes, and commit."""
     import sys
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -95,7 +96,7 @@ def sync_weights(force: bool = False) -> dict[str, Any]:
     refs_root = Path(REFS_DIR)
 
     results: list[dict[str, Any]] = []
-    for name in ("aasist", "aasist_l", "ftcn_tt"):
+    for name in ("aasist", "aasist_l", "ftcn_tt", "yunet"):
         info = sync_checkpoint(name, weights_root=weights_root, refs_dir=refs_root, force=force)
         size_bytes = int(info["size_bytes"])
         if size_bytes <= 0:

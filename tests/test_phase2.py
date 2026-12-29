@@ -158,3 +158,89 @@ def test_verified_c2pa_provenance_yields_likely_real() -> None:
     verdict = calibrate_verdict(provenance, [])
     assert verdict.label == "likely_real"
     assert verdict.band == "real_high"
+
+
+def test_whatsapp_real_clip_audio_only_false_positive_regression() -> None:
+    """Regression test for real WhatsApp clip (baseline b7b070c60cb2_d5a675456a4c.json).
+
+    Ground truth: REAL live-recorded video shared over WhatsApp.
+    Previously emitted likely_fake (fake_high, 0.8529) due to AASIST over-scoring
+    lossy AAC audio while video_face and lip_sync were not_applicable.
+    Must now be held in explicit inconclusive band.
+    """
+    provenance = ProvenanceSummary(status="stripped_or_reencoded", c2pa_present=False)
+    signals = [
+        DetectorSignal(
+            name="compression_quality",
+            status="ok",
+            backend="ffprobe_compression_analyzer",
+            confidence=1.0,
+            metrics={
+                "effective_quality_factor": 0.90,
+                "compression_degraded": False,
+                "video_stream_count": 1,
+                "audio_stream_count": 1,
+                "audio_codec": "aac",
+                "audio_bit_rate": 96000,
+                "lossy_audio": True,
+                "social_compressed_audio": True,
+            },
+        ),
+        DetectorSignal(
+            name="video_face",
+            status="not_applicable",
+            backend="modal_gpu:cuda:ftcn_tt",
+            fake_probability=None,
+            confidence=0.0,
+            notes="No face detected in sampled frames.",
+        ),
+        DetectorSignal(
+            name="audio_spectrogram",
+            status="ok",
+            backend="modal_gpu:cuda:aasist",
+            fake_probability=0.8529,
+            confidence=0.80,
+        ),
+        DetectorSignal(
+            name="lip_sync",
+            status="not_applicable",
+            backend="cpu_forensic_baseline",
+            fake_probability=None,
+            confidence=0.0,
+        ),
+    ]
+
+    verdict = calibrate_verdict(provenance, signals)
+    assert verdict.label == "inconclusive"
+    assert verdict.band == "inconclusive"
+    assert verdict.calibration.inconclusive_lower == 0.25
+    assert verdict.calibration.inconclusive_upper == 0.75
+    assert verdict.calibration.fused_fake_probability is not None
+    assert verdict.calibration.fused_fake_probability < 0.75
+    assert "Single-modality audio signal only" in verdict.rationale
+
+
+def test_single_modality_cannot_emit_fake_high_without_corroboration() -> None:
+    """Even on clean uncompressed media, a single uncorroborated modality is capped at fake_moderate."""
+    provenance = ProvenanceSummary(status="missing", c2pa_present=False)
+    signals = [
+        DetectorSignal(
+            name="compression_quality",
+            status="ok",
+            backend="ffprobe_compression_analyzer",
+            confidence=1.0,
+            metrics={"effective_quality_factor": 1.0, "compression_degraded": False},
+        ),
+        DetectorSignal(
+            name="video_face",
+            status="ok",
+            backend="modal_gpu:cuda:ftcn_tt",
+            fake_probability=0.95,
+            confidence=0.85,
+        ),
+    ]
+
+    verdict = calibrate_verdict(provenance, signals)
+    assert verdict.label == "likely_fake"
+    assert verdict.band == "fake_moderate"
+

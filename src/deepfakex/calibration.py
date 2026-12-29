@@ -1,4 +1,4 @@
-"""Phase 2 calibrated verdict fusion with an explicit inconclusive band."""
+"""Phase 2 calibrated verdict fusion with explicit inconclusive band and single-modality safeguards."""
 
 from __future__ import annotations
 
@@ -18,6 +18,7 @@ BASE_SIGNAL_WEIGHTS: dict[str, float] = {
 BASE_INCONCLUSIVE_LOWER = 0.35
 BASE_INCONCLUSIVE_UPPER = 0.65
 MIN_TOTAL_EFFECTIVE_CONFIDENCE = 0.40
+LOSSY_AUDIO_ONLY_DAMPING = 0.55
 
 
 def calibrate_verdict(
@@ -27,25 +28,30 @@ def calibrate_verdict(
     """Fuse provenance and detector signals into a calibrated verdict with explicit inconclusive band."""
     quality_factor = 1.0
     compression_degraded = False
+    lossy_audio = False
+    social_compressed_audio = False
+    has_video_stream = False
 
     for sig in signals:
         if sig.name == "compression_quality":
             quality_factor = float(sig.metrics.get("effective_quality_factor", 1.0))
             compression_degraded = bool(sig.metrics.get("compression_degraded", False))
+            lossy_audio = bool(sig.metrics.get("lossy_audio", False))
+            social_compressed_audio = bool(sig.metrics.get("social_compressed_audio", False))
+            has_video_stream = int(sig.metrics.get("video_stream_count", 0)) > 0
             break
 
-    # Widen the inconclusive band when media is heavily re-compressed (e.g., WhatsApp CRF 32)
-    if compression_degraded:
-        lower = 0.25
-        upper = 0.75
-    else:
-        lower = BASE_INCONCLUSIVE_LOWER
-        upper = BASE_INCONCLUSIVE_UPPER
+    reencoded_or_stripped = provenance.status == "stripped_or_reencoded"
+    video_face_missing_on_video = any(
+        sig.name == "video_face" and sig.status in {"not_applicable", "unavailable"}
+        for sig in signals
+    )
 
     weighted_sum = 0.0
     weight_total = 0.0
     weights_used: dict[str, float] = {}
     max_signal_confidence = 0.0
+    high_conf_modalities: list[str] = []
 
     for sig in signals:
         if sig.name not in BASE_SIGNAL_WEIGHTS:
@@ -57,21 +63,47 @@ def calibrate_verdict(
         weight_total += eff_weight
         weights_used[sig.name] = round(eff_weight, 4)
         max_signal_confidence = max(max_signal_confidence, sig.confidence)
+        if sig.confidence >= MIN_TOTAL_EFFECTIVE_CONFIDENCE:
+            high_conf_modalities.append(sig.name)
+
+    single_modality = len(high_conf_modalities) == 1
+    audio_only_uncorroborated = single_modality and high_conf_modalities == ["audio_spectrogram"]
+    audio_compression_risk = (
+        compression_degraded
+        or social_compressed_audio
+        or lossy_audio
+        or reencoded_or_stripped
+        or has_video_stream
+        or video_face_missing_on_video
+    )
+
+    # Widen the inconclusive band when media is heavily compressed OR when only uncorroborated
+    # audio is available on a video / lossy social-media clip (prevents AASIST false positives).
+    if compression_degraded or (audio_only_uncorroborated and audio_compression_risk):
+        lower = 0.25
+        upper = 0.75
+    else:
+        lower = BASE_INCONCLUSIVE_LOWER
+        upper = BASE_INCONCLUSIVE_UPPER
 
     raw_prob = (weighted_sum / weight_total) if weight_total > 0 else None
 
-    # Pull fused probability slightly toward 0.50 when compression degrades evidence quality
+    # Pull fused probability toward 0.50 when compression or uncorroborated lossy audio degrades reliability
+    effective_damping = quality_factor
+    if audio_only_uncorroborated and audio_compression_risk:
+        effective_damping = min(effective_damping, LOSSY_AUDIO_ONLY_DAMPING)
+
     fused_prob: float | None = None
     if raw_prob is not None:
-        damped = 0.5 + (raw_prob - 0.5) * quality_factor
+        damped = 0.5 + (raw_prob - 0.5) * effective_damping
         fused_prob = round(max(0.0, min(1.0, damped)), 4)
 
     calibration = CalibrationSummary(
         fused_fake_probability=fused_prob,
         inconclusive_lower=lower,
         inconclusive_upper=upper,
-        effective_quality_factor=round(quality_factor, 4),
-        compression_degraded=compression_degraded,
+        effective_quality_factor=round(effective_damping, 4),
+        compression_degraded=compression_degraded or (audio_only_uncorroborated and social_compressed_audio),
         weights_used=weights_used,
     )
 
@@ -115,7 +147,7 @@ def calibrate_verdict(
         )
         return VerdictSummary(
             label="inconclusive",
-            confidence=round(max_signal_confidence * quality_factor, 4),
+            confidence=round(max_signal_confidence * effective_damping, 4),
             band="inconclusive",
             rationale=(
                 "Insufficient high-confidence forensic evidence (CPU telemetry baseline active; "
@@ -125,11 +157,28 @@ def calibrate_verdict(
             calibration=calibration,
         )
 
-    # 4. Calibrated decision bands when GPU / high-confidence detectors are active
+    # 4. Single-modality audio-only guardrail on video / lossy social-media clips:
+    #    AASIST frequently over-scores lossy WhatsApp/social AAC audio; never emit likely_fake
+    #    from uncorroborated audio alone when visual/lip-sync corroboration is absent.
+    if audio_only_uncorroborated and audio_compression_risk:
+        return VerdictSummary(
+            label="inconclusive",
+            confidence=round(abs(fused_prob - 0.5) * 2.0 * effective_damping, 4),
+            band="inconclusive",
+            rationale=(
+                f"Single-modality audio signal only (raw={raw_prob:.2f}, damped={fused_prob:.2f}) "
+                "without visual/face or lip-sync corroboration on compressed/lossy media. "
+                f"Held in explicit inconclusive band [{lower:.2f}, {upper:.2f}] to prevent "
+                "social-codec audio false positives."
+            ),
+            calibration=calibration,
+        )
+
+    # 5. Calibrated decision bands when GPU / high-confidence detectors are active
     if lower <= fused_prob <= upper:
         return VerdictSummary(
             label="inconclusive",
-            confidence=round(abs(fused_prob - 0.5) * 2.0 * quality_factor, 4),
+            confidence=round(abs(fused_prob - 0.5) * 2.0 * effective_damping, 4),
             band="inconclusive",
             rationale=(
                 f"Fused fake probability ({fused_prob:.2f}) falls within the calibrated "
@@ -140,22 +189,28 @@ def calibrate_verdict(
         )
 
     if fused_prob > upper:
-        band = "fake_high" if fused_prob >= 0.85 else "fake_moderate"
+        # Never emit fake_high from a single uncorroborated modality
+        band = "fake_high" if (fused_prob >= 0.85 and not single_modality) else "fake_moderate"
         return VerdictSummary(
             label="likely_fake",
-            confidence=round(fused_prob * quality_factor, 4),
+            confidence=round(fused_prob * effective_damping, 4),
             band=band,
             rationale=(
                 f"Fused fake probability ({fused_prob:.2f}) exceeds upper inconclusive "
-                f"threshold ({upper:.2f})."
+                f"threshold ({upper:.2f})"
+                + (
+                    " (capped at fake_moderate: single-modality verdict without cross-modal corroboration)."
+                    if single_modality
+                    else "."
+                )
             ),
             calibration=calibration,
         )
 
-    band = "real_high" if fused_prob <= 0.15 else "real_moderate"
+    band = "real_high" if (fused_prob <= 0.15 and not single_modality) else "real_moderate"
     return VerdictSummary(
         label="likely_real",
-        confidence=round((1.0 - fused_prob) * quality_factor, 4),
+        confidence=round((1.0 - fused_prob) * effective_damping, 4),
         band=band,
         rationale=(
             f"Fused fake probability ({fused_prob:.2f}) is below lower inconclusive "
