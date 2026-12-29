@@ -1,4 +1,4 @@
-"""End-to-end tests for the Phase 1 FastAPI /health and /analyze endpoints."""
+"""End-to-end tests for the FastAPI /health and /analyze endpoints."""
 
 from __future__ import annotations
 
@@ -50,7 +50,8 @@ def test_health_endpoint(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Non
     body = resp.json()
     assert body["status"] == "ok"
     assert body["ffprobe_available"] is True
-    assert body["phase"] == 1
+    assert body["c2pa_available"] is True
+    assert body["phase"] == 2
 
 
 def test_analyze_valid_mp4_and_save_dossier(
@@ -76,7 +77,12 @@ def test_analyze_valid_mp4_and_save_dossier(
     assert data["size_bytes"] == sample.stat().st_size
     assert data["filename"] == "sample_1080p.mp4"
     assert data["verdict"]["band"] == "inconclusive"
-    assert data["provenance"]["status"] == "not_evaluated_phase1"
+    assert data["verdict"]["label"] == "inconclusive"
+    assert data["provenance"]["c2pa_present"] is False
+    assert data["provenance"]["c2pa_sdk_available"] is True
+
+    signal_names = {s["name"] for s in data["signals"]}
+    assert signal_names == {"compression_quality", "video_face", "audio_spectrogram", "lip_sync"}
 
     assert len(data["media"]["video_streams"]) == 1
     vstream = data["media"]["video_streams"][0]

@@ -1,4 +1,4 @@
-"""Pydantic schemas for DeepfakeX Phase 1 evidence dossiers."""
+"""Pydantic schemas for DeepfakeX Phase 2 evidence dossiers, provenance, and calibration."""
 
 from __future__ import annotations
 
@@ -42,28 +42,68 @@ class ContainerMetadata(BaseModel):
 
 
 class ProvenanceSummary(BaseModel):
-    status: Literal["not_evaluated_phase1", "verified", "missing", "invalid"] = (
-        "not_evaluated_phase1"
-    )
-    c2pa_present: bool | None = None
-    notes: str = "C2PA and metadata provenance checks are scheduled for Phase 2."
+    status: Literal[
+        "verified",
+        "signed_untrusted",
+        "invalid",
+        "missing",
+        "stripped_or_reencoded",
+    ] = "missing"
+    c2pa_present: bool = False
+    c2pa_sdk_available: bool = False
+    claim_generator: str | None = None
+    signer: str | None = None
+    assertions: list[str] = Field(default_factory=list)
+    validation_errors: list[str] = Field(default_factory=list)
+    encoder_software: str | None = None
+    ai_generator_hints: list[str] = Field(default_factory=list)
+    metadata_flags: list[str] = Field(default_factory=list)
+    notes: str = ""
+
+
+class DetectorSignal(BaseModel):
+    name: Literal[
+        "video_face",
+        "audio_spectrogram",
+        "lip_sync",
+        "compression_quality",
+    ]
+    status: Literal["ok", "not_applicable", "unavailable", "degraded"]
+    backend: str
+    fake_probability: float | None = Field(default=None, ge=0.0, le=1.0)
+    confidence: float = Field(default=0.0, ge=0.0, le=1.0)
+    metrics: dict[str, Any] = Field(default_factory=dict)
+    notes: str = ""
+
+
+class CalibrationSummary(BaseModel):
+    fused_fake_probability: float | None = Field(default=None, ge=0.0, le=1.0)
+    inconclusive_lower: float = 0.35
+    inconclusive_upper: float = 0.65
+    effective_quality_factor: float = Field(default=1.0, ge=0.0, le=1.0)
+    compression_degraded: bool = False
+    weights_used: dict[str, float] = Field(default_factory=dict)
 
 
 class VerdictSummary(BaseModel):
     label: Literal["inconclusive", "likely_real", "likely_fake"] = "inconclusive"
-    confidence: float | None = None
-    band: Literal["inconclusive", "low", "medium", "high"] = "inconclusive"
-    rationale: str = (
-        "Phase 1 skeleton: cryptographic hash and ffprobe metadata captured; "
-        "forensic ML detectors are scheduled for Phase 2."
-    )
+    confidence: float | None = Field(default=None, ge=0.0, le=1.0)
+    band: Literal[
+        "real_high",
+        "real_moderate",
+        "inconclusive",
+        "fake_moderate",
+        "fake_high",
+    ] = "inconclusive"
+    rationale: str = ""
+    calibration: CalibrationSummary = Field(default_factory=CalibrationSummary)
 
 
 class AnalysisDossier(BaseModel):
     dossier_id: str
     analyzed_at_utc: datetime
-    schema_version: str = "0.1.0"
-    phase: int = 1
+    schema_version: str = "0.2.0"
+    phase: int = 2
     mode: Literal["full_file", "live_chunk"] = "full_file"
     filename: str
     content_type: str | None = None
@@ -71,6 +111,7 @@ class AnalysisDossier(BaseModel):
     sha256: str
     media: ContainerMetadata
     provenance: ProvenanceSummary = Field(default_factory=ProvenanceSummary)
+    signals: list[DetectorSignal] = Field(default_factory=list)
     verdict: VerdictSummary = Field(default_factory=VerdictSummary)
     saved_to: str | None = None
 
@@ -78,8 +119,10 @@ class AnalysisDossier(BaseModel):
 class HealthResponse(BaseModel):
     status: Literal["ok", "degraded"]
     service: str = "deepfakex"
-    version: str = "0.1.0"
-    phase: int = 1
+    version: str = "0.2.0"
+    phase: int = 2
     ffprobe_available: bool
     ffprobe_path: str | None = None
+    c2pa_available: bool = False
+    gpu_backend_configured: bool = False
     outputs_dir: str

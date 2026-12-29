@@ -6,27 +6,13 @@ Standalone repository for the **DeepfakeX Challenge** (deadline: **2027-01-30**)
 
 > **Standalone rule:** No HunterShield UI/code edits during the challenge build. Any future HunterShield integration will be an opt-in API bridge behind Fake-Face/Voice Guard only after submission.
 
-## Repository Layout (Phase 1)
-
-```text
-deepfakex/
-├── plan.json                        # 4-phase challenge roadmap
-├── samples/
-│   ├── real/                        # Unmodified real reference clips
-│   ├── fake/                        # Unmodified synthetic/deepfake clips
-│   └── compressed/                  # WhatsApp/social re-compressed copies (CRF 32, 720p max)
-├── outputs/                         # Saved JSON evidence dossiers
-├── scripts/
-│   └── recompress_stress_set.py     # Batch CRF 32 / 720p stress-set generator
-├── src/
-│   └── deepfakex/
-│       ├── app.py                   # FastAPI service (/health, /analyze)
-│       ├── forensics.py             # SHA-256 + ffprobe metadata extraction
-│       └── schemas.py               # Evidence dossier Pydantic models
-└── tests/
-    ├── test_api.py
-    └── test_recompress.py
-```
+## Current Status (Phases 1 & 2 Implemented)
+- **Phase 1 (Complete):** Repository layout (`samples/{real,fake,compressed}`, `outputs/`, `src/`), FastAPI `/analyze` with SHA-256 + `ffprobe` metadata, and WhatsApp/social CRF 32 / 720p stress-set re-compression script.
+- **Phase 2 (Foundation Complete):**
+  - C2PA Content Credentials verification (`c2pa-python`) + container/transcoder/AI-tag metadata forensics ([`src/deepfakex/provenance.py`](src/deepfakex/provenance.py)).
+  - Compression quality analyzer + CPU baseline video/face, audio spectrogram, and lip-sync telemetry extractors with a pluggable remote GPU backend hook (`DEEPFAKEX_GPU_BACKEND_URL` for Modal, RunPod, Cloud Run GPU, or future DESC SARAAB weights) ([`src/deepfakex/detectors.py`](src/deepfakex/detectors.py)).
+  - Calibrated verdict fusion with an **explicit `inconclusive` band** (`[0.35, 0.65]` standard, widened to `[0.25, 0.75]` under heavy compression) ([`src/deepfakex/calibration.py`](src/deepfakex/calibration.py)).
+- **Research Notes:** See [`docs/research_notes.md`](docs/research_notes.md) for verified DESC SARAAB release status and DeepfakeX portal notes.
 
 ## Quick Start
 
@@ -50,19 +36,24 @@ python -m venv .venv
 pip install -r requirements.txt
 ```
 
-### 3. Run the FastAPI `/analyze` Skeleton
+*(For Modal / RunPod / Cloud Run GPU workers, install `requirements-gpu.txt`.)*
+
+### 3. Run the FastAPI `/analyze` Service
 
 ```bash
 PYTHONPATH=src uvicorn deepfakex.app:app --reload --port 8000
 ```
+
+Optional environment variables:
+- `DEEPFAKEX_OUTPUTS_DIR`: override where JSON dossiers are saved (default: `./outputs`)
+- `DEEPFAKEX_GPU_BACKEND_URL`: optional GPU inference worker base URL (`POST /infer`)
+- `DEEPFAKEX_GPU_BACKEND_TOKEN`: optional Bearer token for the GPU worker
 
 Test with `curl`:
 ```bash
 curl http://127.0.0.1:8000/health
 curl -X POST "http://127.0.0.1:8000/analyze" -F "file=@samples/real/example.mp4"
 ```
-
-Every `/analyze` call computes the file's SHA-256 digest, extracts `ffprobe` container/stream metadata, returns a structured Phase 1 dossier, and saves it to `outputs/`.
 
 ### 4. Generate the WhatsApp / Social Stress Set (CRF 32, 720p Max)
 
@@ -71,10 +62,8 @@ Drop your real clips into `samples/real/` and synthetic clips into `samples/fake
 python scripts/recompress_stress_set.py
 ```
 
-This creates H.264 CRF 32, max-720p, 96 kbps AAC, metadata-stripped copies in `samples/compressed/` along with `samples/compressed/manifest.json`.
-
 ### 5. Run Tests
 
 ```bash
-pytest
+pytest -v
 ```

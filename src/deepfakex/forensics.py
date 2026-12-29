@@ -1,4 +1,4 @@
-"""Core Phase 1 forensic primitives: SHA-256 hashing and ffprobe metadata extraction."""
+"""Core forensic pipeline: SHA-256 hashing, ffprobe metadata, provenance, detectors, and calibration."""
 
 from __future__ import annotations
 
@@ -11,6 +11,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from deepfakex.calibration import calibrate_verdict
+from deepfakex.detectors import run_detectors
+from deepfakex.provenance import inspect_provenance
 from deepfakex.schemas import AnalysisDossier, ContainerMetadata, StreamSummary
 
 
@@ -180,14 +183,18 @@ def analyze_media_file(
     content_type: str | None = None,
     include_raw_ffprobe: bool = False,
     ffprobe_bin: str | None = None,
+    ffmpeg_bin: str | None = None,
 ) -> AnalysisDossier:
-    """Compute SHA-256 and extract ffprobe metadata into a Phase 1 AnalysisDossier."""
+    """Run full Phase 2 analysis: SHA-256, ffprobe, C2PA/metadata provenance, detectors, calibration."""
     if not file_path.is_file():
         raise FileNotFoundError(f"Media file not found: {file_path}")
 
     sha256 = compute_sha256(file_path)
     raw = run_ffprobe(file_path, ffprobe_bin=ffprobe_bin)
     media = parse_ffprobe_metadata(raw, include_raw=include_raw_ffprobe)
+    provenance = inspect_provenance(file_path, media)
+    signals = run_detectors(file_path, media, ffmpeg_bin=ffmpeg_bin)
+    verdict = calibrate_verdict(provenance, signals)
 
     return AnalysisDossier(
         dossier_id=uuid.uuid4().hex[:12],
@@ -197,4 +204,7 @@ def analyze_media_file(
         size_bytes=file_path.stat().st_size,
         sha256=sha256,
         media=media,
+        provenance=provenance,
+        signals=signals,
+        verdict=verdict,
     )

@@ -1,4 +1,4 @@
-"""FastAPI service for DeepfakeX Phase 1 (/health and /analyze)."""
+"""FastAPI service for DeepfakeX Phase 2 (/health and /analyze)."""
 
 from __future__ import annotations
 
@@ -10,7 +10,9 @@ from pathlib import Path
 from fastapi import FastAPI, File, HTTPException, Query, UploadFile
 
 from deepfakex import __version__
+from deepfakex.detectors import is_gpu_backend_configured
 from deepfakex.forensics import FFprobeError, analyze_media_file
+from deepfakex.provenance import is_c2pa_sdk_available
 from deepfakex.schemas import AnalysisDossier, HealthResponse
 
 DEFAULT_REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -28,7 +30,8 @@ app = FastAPI(
     title="DeepfakeX Forensics API",
     description=(
         "Standalone dual-mode deepfake detection & provenance service. "
-        "Phase 1 provides SHA-256 hashing and ffprobe media inspection."
+        "Phase 2 provides SHA-256 hashing, ffprobe media inspection, C2PA/metadata provenance, "
+        "forensic signal extraction (CPU baseline + GPU backend hook), and calibrated verdicts."
     ),
     version=__version__,
 )
@@ -43,6 +46,8 @@ def health() -> HealthResponse:
         version=__version__,
         ffprobe_available=bool(ffprobe_path),
         ffprobe_path=ffprobe_path,
+        c2pa_available=is_c2pa_sdk_available(),
+        gpu_backend_configured=is_gpu_backend_configured(),
         outputs_dir=str(outputs_dir),
     )
 
