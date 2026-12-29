@@ -19,6 +19,7 @@ from fastapi import (
     WebSocket,
     WebSocketDisconnect,
 )
+from fastapi.responses import FileResponse
 
 from deepfakex import __version__
 from deepfakex.detectors import GPUBackendError, is_gpu_backend_configured
@@ -28,6 +29,7 @@ from deepfakex.schemas import AnalysisDossier, HealthResponse
 from deepfakex.triage import ChunkTriageResult, triage_chunk_file
 
 DEFAULT_REPO_ROOT = Path(__file__).resolve().parents[2]
+STATIC_INDEX_HTML = Path(__file__).resolve().parent / "static" / "index.html"
 MAX_UPLOAD_BYTES = int(os.environ.get("DEEPFAKEX_MAX_UPLOAD_BYTES", str(250 * 1024 * 1024)))
 MAX_CHUNK_BYTES = int(os.environ.get("DEEPFAKEX_MAX_CHUNK_BYTES", str(25 * 1024 * 1024)))
 
@@ -48,6 +50,13 @@ app = FastAPI(
     ),
     version=__version__,
 )
+
+
+@app.get("/", include_in_schema=False)
+def index() -> FileResponse:
+    if not STATIC_INDEX_HTML.is_file():
+        raise HTTPException(status_code=404, detail="UI index.html not found.")
+    return FileResponse(STATIC_INDEX_HTML, media_type="text/html")
 
 
 @app.get("/health", response_model=HealthResponse)

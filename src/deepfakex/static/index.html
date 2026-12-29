@@ -1,0 +1,996 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>DeepfakeX — Media Authenticity Check</title>
+  <style>
+    :root {
+      --bg: #070b14;
+      --bg-grad-1: rgba(34, 211, 238, 0.14);
+      --bg-grad-2: rgba(16, 185, 129, 0.12);
+      --glass: rgba(15, 23, 42, 0.72);
+      --glass-strong: rgba(15, 23, 42, 0.9);
+      --border: rgba(148, 163, 184, 0.22);
+      --border-strong: rgba(34, 211, 238, 0.45);
+      --text: #f8fafc;
+      --text-muted: #94a3b8;
+      --cyan: #22d3ee;
+      --emerald: #10b981;
+      --amber: #f59e0b;
+      --rose: #fb7185;
+      --shadow: 0 20px 50px rgba(2, 6, 23, 0.55);
+      --code-bg: rgba(2, 6, 23, 0.8);
+    }
+
+    [data-theme="light"] {
+      --bg: #f1f5f9;
+      --bg-grad-1: rgba(6, 182, 212, 0.14);
+      --bg-grad-2: rgba(16, 185, 129, 0.12);
+      --glass: rgba(255, 255, 255, 0.84);
+      --glass-strong: rgba(255, 255, 255, 0.96);
+      --border: rgba(15, 23, 42, 0.12);
+      --border-strong: rgba(8, 145, 178, 0.45);
+      --text: #0f172a;
+      --text-muted: #475569;
+      --cyan: #0891b2;
+      --emerald: #059669;
+      --amber: #d97706;
+      --rose: #e11d48;
+      --shadow: 0 14px 36px rgba(15, 23, 42, 0.08);
+      --code-bg: #f8fafc;
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      min-height: 100vh;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, Helvetica, Arial, sans-serif;
+      color: var(--text);
+      background-color: var(--bg);
+      background-image:
+        radial-gradient(circle at 12% 10%, var(--bg-grad-1), transparent 42%),
+        radial-gradient(circle at 88% 18%, var(--bg-grad-2), transparent 40%);
+      line-height: 1.5;
+      transition: background-color 0.2s ease, color 0.2s ease;
+    }
+
+    .container {
+      max-width: 920px;
+      margin: 0 auto;
+      padding: 28px 20px 64px;
+    }
+
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      margin-bottom: 26px;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .logo {
+      width: 42px;
+      height: 42px;
+      border-radius: 12px;
+      display: grid;
+      place-items: center;
+      background: linear-gradient(135deg, var(--cyan), var(--emerald));
+      color: #04131a;
+      font-weight: 800;
+      font-size: 18px;
+      box-shadow: 0 6px 20px rgba(34, 211, 238, 0.3);
+    }
+
+    h1 {
+      margin: 0;
+      font-size: 1.45rem;
+      letter-spacing: -0.02em;
+    }
+
+    .subtitle {
+      margin: 2px 0 0;
+      font-size: 0.9rem;
+      color: var(--text-muted);
+    }
+
+    .header-actions {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      padding: 6px 12px;
+      border-radius: 999px;
+      font-size: 0.8rem;
+      font-weight: 600;
+      background: var(--glass);
+      border: 1px solid var(--border);
+      backdrop-filter: blur(12px);
+    }
+
+    .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--text-muted);
+    }
+    .dot.ok { background: var(--emerald); box-shadow: 0 0 10px var(--emerald); }
+    .dot.warn { background: var(--amber); }
+
+    button.icon-btn {
+      cursor: pointer;
+      padding: 7px 13px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--glass);
+      color: var(--text);
+      font-size: 0.82rem;
+      font-weight: 600;
+      backdrop-filter: blur(12px);
+      transition: border-color 0.15s ease, transform 0.1s ease;
+    }
+    button.icon-btn:hover { border-color: var(--border-strong); }
+
+    .glass-card {
+      background: var(--glass);
+      border: 1px solid var(--border);
+      border-radius: 18px;
+      padding: 24px;
+      box-shadow: var(--shadow);
+      backdrop-filter: blur(16px);
+      margin-bottom: 20px;
+    }
+
+    .dropzone {
+      border: 2px dashed var(--border);
+      border-radius: 14px;
+      padding: 34px 20px;
+      text-align: center;
+      cursor: pointer;
+      transition: border-color 0.18s ease, background-color 0.18s ease;
+      background: rgba(34, 211, 238, 0.03);
+    }
+    .dropzone.dragover, .dropzone:hover {
+      border-color: var(--cyan);
+      background: rgba(34, 211, 238, 0.08);
+    }
+
+    .dropzone-title {
+      font-size: 1.05rem;
+      font-weight: 700;
+      margin: 8px 0 4px;
+    }
+
+    .dropzone-hint {
+      font-size: 0.86rem;
+      color: var(--text-muted);
+      margin: 0;
+    }
+
+    .file-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-top: 16px;
+    }
+
+    .file-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 8px 14px;
+      border-radius: 10px;
+      background: var(--glass-strong);
+      border: 1px solid var(--border);
+      font-size: 0.88rem;
+      max-width: 100%;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .primary-btn {
+      cursor: pointer;
+      border: none;
+      border-radius: 12px;
+      padding: 12px 24px;
+      font-size: 0.96rem;
+      font-weight: 700;
+      color: #03151c;
+      background: linear-gradient(135deg, var(--cyan), var(--emerald));
+      box-shadow: 0 8px 24px rgba(34, 211, 238, 0.28);
+      transition: opacity 0.15s ease, transform 0.1s ease;
+    }
+    .primary-btn:hover:not(:disabled) { opacity: 0.94; transform: translateY(-1px); }
+    .primary-btn:disabled { opacity: 0.45; cursor: not-allowed; box-shadow: none; }
+
+    .secondary-btn {
+      cursor: pointer;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 8px 14px;
+      font-size: 0.85rem;
+      font-weight: 600;
+      color: var(--text);
+      background: var(--glass-strong);
+    }
+    .secondary-btn:hover { border-color: var(--cyan); }
+
+    .hidden { display: none !important; }
+
+    /* Loading state */
+    .loading-bar {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      margin-top: 16px;
+      padding: 12px 16px;
+      border-radius: 12px;
+      background: rgba(34, 211, 238, 0.09);
+      border: 1px solid var(--border-strong);
+      font-size: 0.9rem;
+    }
+
+    .spinner {
+      width: 18px;
+      height: 18px;
+      border: 2.5px solid var(--border);
+      border-top-color: var(--cyan);
+      border-radius: 50%;
+      animation: spin 0.85s linear infinite;
+      flex-shrink: 0;
+    }
+    @keyframes spin { to { transform: rotate(360deg); } }
+
+    /* Error banner */
+    .error-banner {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 16px 18px;
+      border-radius: 14px;
+      background: rgba(251, 113, 133, 0.14);
+      border: 1px solid rgba(251, 113, 133, 0.45);
+      margin-bottom: 20px;
+    }
+    .error-banner strong { display: block; color: var(--rose); margin-bottom: 2px; }
+
+    /* Verdict banner */
+    .verdict-banner {
+      border-radius: 16px;
+      padding: 22px;
+      border: 1px solid var(--border);
+      margin-bottom: 16px;
+    }
+    .verdict-banner.real {
+      background: rgba(16, 185, 129, 0.13);
+      border-color: rgba(16, 185, 129, 0.5);
+    }
+    .verdict-banner.fake {
+      background: rgba(251, 113, 133, 0.14);
+      border-color: rgba(251, 113, 133, 0.5);
+    }
+    .verdict-banner.unclear {
+      background: rgba(245, 158, 11, 0.13);
+      border-color: rgba(245, 158, 11, 0.5);
+    }
+
+    .verdict-top {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 10px;
+    }
+
+    .verdict-title {
+      font-size: 1.7rem;
+      font-weight: 800;
+      margin: 0;
+      letter-spacing: -0.02em;
+    }
+    .verdict-banner.real .verdict-title { color: var(--emerald); }
+    .verdict-banner.fake .verdict-title { color: var(--rose); }
+    .verdict-banner.unclear .verdict-title { color: var(--amber); }
+
+    .verdict-badge {
+      font-size: 0.82rem;
+      font-weight: 700;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: var(--glass-strong);
+      border: 1px solid var(--border);
+    }
+
+    .verdict-sentence {
+      margin: 8px 0 14px;
+      font-size: 1rem;
+    }
+
+    /* Calibration threshold meter */
+    .meter-box {
+      padding: 12px 14px;
+      border-radius: 12px;
+      background: var(--glass-strong);
+      border: 1px solid var(--border);
+      font-size: 0.84rem;
+    }
+
+    .meter-track {
+      position: relative;
+      height: 12px;
+      border-radius: 999px;
+      margin: 10px 0 6px;
+      background: linear-gradient(90deg, var(--emerald) 0%, var(--amber) 50%, var(--rose) 100%);
+      overflow: visible;
+    }
+
+    .meter-band {
+      position: absolute;
+      top: -2px;
+      height: 16px;
+      border: 2px solid var(--text);
+      border-radius: 6px;
+      background: rgba(255, 255, 255, 0.18);
+      pointer-events: none;
+    }
+
+    .meter-marker {
+      position: absolute;
+      top: -5px;
+      width: 6px;
+      height: 22px;
+      border-radius: 3px;
+      background: var(--text);
+      box-shadow: 0 0 8px rgba(0, 0, 0, 0.6);
+      transform: translateX(-50%);
+    }
+
+    .meter-labels {
+      display: flex;
+      justify-content: space-between;
+      font-size: 0.76rem;
+      color: var(--text-muted);
+    }
+
+    /* Compression caveat */
+    .caveat-banner {
+      padding: 14px 16px;
+      border-radius: 14px;
+      background: rgba(245, 158, 11, 0.13);
+      border: 1px solid rgba(245, 158, 11, 0.48);
+      margin-bottom: 18px;
+      font-size: 0.88rem;
+    }
+    .caveat-banner strong { color: var(--amber); }
+
+    /* Status cards grid */
+    .cards-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+      gap: 14px;
+      margin-bottom: 18px;
+    }
+
+    .signal-card {
+      padding: 16px;
+      border-radius: 14px;
+      background: var(--glass-strong);
+      border: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .signal-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .signal-name {
+      font-weight: 700;
+      font-size: 0.94rem;
+    }
+
+    .chip {
+      font-size: 0.72rem;
+      font-weight: 700;
+      padding: 2px 8px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+    }
+    .chip.ok { color: var(--emerald); border-color: rgba(16, 185, 129, 0.45); }
+    .chip.warn { color: var(--amber); border-color: rgba(245, 158, 11, 0.45); }
+    .chip.danger { color: var(--rose); border-color: rgba(251, 113, 133, 0.45); }
+    .chip.muted { color: var(--text-muted); }
+
+    .signal-score {
+      font-size: 1.2rem;
+      font-weight: 800;
+    }
+
+    .signal-source {
+      font-size: 0.76rem;
+      color: var(--cyan);
+      font-weight: 600;
+    }
+
+    .signal-desc {
+      font-size: 0.82rem;
+      color: var(--text-muted);
+      margin: 0;
+    }
+
+    /* Collapsible dossier */
+    details.dossier-box {
+      border-radius: 14px;
+      border: 1px solid var(--border);
+      background: var(--glass-strong);
+      padding: 12px 16px;
+    }
+
+    details.dossier-box summary {
+      cursor: pointer;
+      font-weight: 700;
+      font-size: 0.9rem;
+      list-style: none;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    .dossier-actions {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin: 12px 0 8px;
+      flex-wrap: wrap;
+      font-size: 0.8rem;
+      color: var(--text-muted);
+    }
+
+    pre#jsonOutput {
+      margin: 0;
+      padding: 14px;
+      border-radius: 10px;
+      background: var(--code-bg);
+      border: 1px solid var(--border);
+      font-size: 0.78rem;
+      overflow-x: auto;
+      max-height: 420px;
+    }
+
+    footer {
+      text-align: center;
+      margin-top: 26px;
+      font-size: 0.8rem;
+      color: var(--text-muted);
+    }
+    footer a { color: var(--cyan); text-decoration: none; }
+    footer a:hover { text-decoration: underline; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <div class="brand">
+        <div class="logo" aria-hidden="true">DX</div>
+        <div>
+          <h1>DeepfakeX</h1>
+          <p class="subtitle">Check a video or audio clip for AI manipulation &amp; authenticity</p>
+        </div>
+      </div>
+      <div class="header-actions">
+        <span id="healthPill" class="pill" title="Backend health status">
+          <span id="healthDot" class="dot"></span>
+          <span id="healthText">Checking service…</span>
+        </span>
+        <button id="themeToggle" class="icon-btn" type="button" aria-label="Toggle color theme">
+          Light Mode
+        </button>
+      </div>
+    </header>
+
+    <section class="glass-card" aria-label="Upload media">
+      <div id="dropzone" class="dropzone" tabindex="0" role="button" aria-label="Drop a video or audio file here or click to browse">
+        <svg width="38" height="38" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" style="color: var(--cyan)">
+          <path d="M12 16V4m0 0-4 4m4-4 4 4" stroke-linecap="round" stroke-linejoin="round"/>
+          <path d="M20 16.5A3.5 3.5 0 0 1 16.5 20h-9A3.5 3.5 0 0 1 4 16.5" stroke-linecap="round"/>
+        </svg>
+        <p class="dropzone-title">Drag &amp; drop a video or audio file here</p>
+        <p class="dropzone-hint">MP4, MOV, MKV, WebM, WAV, MP3 — or click to choose a file from your device</p>
+        <input id="fileInput" type="file" accept="video/*,audio/*,image/*" class="hidden" />
+      </div>
+
+      <div class="file-row">
+        <div id="fileChip" class="file-chip hidden"></div>
+        <div style="display:flex; gap:10px; margin-left:auto;">
+          <button id="clearBtn" class="secondary-btn hidden" type="button">Clear</button>
+          <button id="checkBtn" class="primary-btn" type="button" disabled>Check Media</button>
+        </div>
+      </div>
+
+      <div id="loadingBar" class="loading-bar hidden" role="status" aria-live="polite">
+        <div class="spinner"></div>
+        <span id="loadingText">Analyzing media (checking voice, face, metadata, and compression)…</span>
+      </div>
+    </section>
+
+    <div id="errorBanner" class="error-banner hidden" role="alert">
+      <div>
+        <strong id="errorTitle">Could not analyze this file</strong>
+        <span id="errorMessage"></span>
+      </div>
+      <button id="retryBtn" class="secondary-btn" type="button">Retry</button>
+    </div>
+
+    <section id="resultsSection" class="glass-card hidden" aria-live="polite">
+      <div id="verdictBanner" class="verdict-banner unclear">
+        <div class="verdict-top">
+          <h2 id="verdictTitle" class="verdict-title">Unclear / Needs Review</h2>
+          <span id="verdictBadge" class="verdict-badge">Calibrated Estimate</span>
+        </div>
+        <p id="verdictSentence" class="verdict-sentence"></p>
+
+        <div class="meter-box">
+          <div style="display:flex; justify-content:space-between; gap:8px; flex-wrap:wrap;">
+            <span><strong>Model &amp; Threshold Context:</strong> "Likely Fake" vs. "Likely Real" depends on model calibration thresholds.</span>
+            <span id="scoreSummary" style="font-weight:700;"></span>
+          </div>
+          <div class="meter-track" aria-hidden="true">
+            <div id="meterBand" class="meter-band"></div>
+            <div id="meterMarker" class="meter-marker hidden"></div>
+          </div>
+          <div class="meter-labels">
+            <span>0.00 · Likely Real</span>
+            <span id="bandRangeLabel">Inconclusive band: 0.35 – 0.65</span>
+            <span>1.00 · Likely Fake</span>
+          </div>
+        </div>
+      </div>
+
+      <div id="caveatBanner" class="caveat-banner hidden" role="note">
+        <strong>Compression &amp; False-Positive Notice:</strong>
+        <span id="caveatText"></span>
+      </div>
+
+      <div id="cardsGrid" class="cards-grid"></div>
+
+      <details class="dossier-box">
+        <summary>
+          <span>Technical Dossier (JSON) — for judges &amp; debugging</span>
+          <span style="font-size:0.78rem; color:var(--text-muted);">Click to expand</span>
+        </summary>
+        <div class="dossier-actions">
+          <span id="dossierMeta"></span>
+          <button id="copyJsonBtn" class="secondary-btn" type="button">Copy JSON</button>
+        </div>
+        <pre id="jsonOutput"></pre>
+      </details>
+    </section>
+
+    <footer>
+      DeepfakeX Standalone Forensics &amp; Provenance ·
+      <a href="/docs" target="_blank" rel="noopener">OpenAPI /docs</a> ·
+      No external telemetry
+    </footer>
+  </div>
+
+  <script>
+    (() => {
+      const root = document.documentElement;
+      const themeToggle = document.getElementById("themeToggle");
+      const savedTheme = localStorage.getItem("deepfakex-theme") || "dark";
+      const applyTheme = (mode) => {
+        root.setAttribute("data-theme", mode);
+        themeToggle.textContent = mode === "dark" ? "Light Mode" : "Dark Mode";
+        localStorage.setItem("deepfakex-theme", mode);
+      };
+      applyTheme(savedTheme);
+      themeToggle.addEventListener("click", () => {
+        applyTheme(root.getAttribute("data-theme") === "dark" ? "light" : "dark");
+      });
+
+      const dropzone = document.getElementById("dropzone");
+      const fileInput = document.getElementById("fileInput");
+      const fileChip = document.getElementById("fileChip");
+      const clearBtn = document.getElementById("clearBtn");
+      const checkBtn = document.getElementById("checkBtn");
+      const loadingBar = document.getElementById("loadingBar");
+      const errorBanner = document.getElementById("errorBanner");
+      const errorTitle = document.getElementById("errorTitle");
+      const errorMessage = document.getElementById("errorMessage");
+      const retryBtn = document.getElementById("retryBtn");
+      const resultsSection = document.getElementById("resultsSection");
+      const verdictBanner = document.getElementById("verdictBanner");
+      const verdictTitle = document.getElementById("verdictTitle");
+      const verdictBadge = document.getElementById("verdictBadge");
+      const verdictSentence = document.getElementById("verdictSentence");
+      const scoreSummary = document.getElementById("scoreSummary");
+      const meterBand = document.getElementById("meterBand");
+      const meterMarker = document.getElementById("meterMarker");
+      const bandRangeLabel = document.getElementById("bandRangeLabel");
+      const caveatBanner = document.getElementById("caveatBanner");
+      const caveatText = document.getElementById("caveatText");
+      const cardsGrid = document.getElementById("cardsGrid");
+      const dossierMeta = document.getElementById("dossierMeta");
+      const jsonOutput = document.getElementById("jsonOutput");
+      const copyJsonBtn = document.getElementById("copyJsonBtn");
+
+      let selectedFile = null;
+      let lastDossierJson = "";
+
+      const formatBytes = (bytes) => {
+        if (!bytes && bytes !== 0) return "";
+        if (bytes < 1024) return `${bytes} B`;
+        if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+        return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+      };
+
+      const checkHealth = async () => {
+        const dot = document.getElementById("healthDot");
+        const text = document.getElementById("healthText");
+        try {
+          const res = await fetch("/health");
+          if (!res.ok) throw new Error("Health check failed");
+          const h = await res.json();
+          dot.className = "dot " + (h.status === "ok" ? "ok" : "warn");
+          text.textContent = h.gpu_backend_configured
+            ? "Service Ready · Cloud GPU Enabled"
+            : "Service Ready · Local Mode";
+        } catch {
+          dot.className = "dot warn";
+          text.textContent = "Service Offline";
+        }
+      };
+      checkHealth();
+
+      const setFile = (file) => {
+        selectedFile = file || null;
+        errorBanner.classList.add("hidden");
+        if (selectedFile) {
+          fileChip.textContent = `${selectedFile.name} (${formatBytes(selectedFile.size)})`;
+          fileChip.classList.remove("hidden");
+          clearBtn.classList.remove("hidden");
+          checkBtn.disabled = false;
+        } else {
+          fileChip.classList.add("hidden");
+          clearBtn.classList.add("hidden");
+          checkBtn.disabled = true;
+          fileInput.value = "";
+        }
+      };
+
+      dropzone.addEventListener("click", () => fileInput.click());
+      dropzone.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          fileInput.click();
+        }
+      });
+      fileInput.addEventListener("change", () => setFile(fileInput.files[0]));
+      dropzone.addEventListener("dragover", (e) => {
+        e.preventDefault();
+        dropzone.classList.add("dragover");
+      });
+      dropzone.addEventListener("dragleave", () => dropzone.classList.remove("dragover"));
+      dropzone.addEventListener("drop", (e) => {
+        e.preventDefault();
+        dropzone.classList.remove("dragover");
+        if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+          setFile(e.dataTransfer.files[0]);
+        }
+      });
+      clearBtn.addEventListener("click", () => {
+        setFile(null);
+        resultsSection.classList.add("hidden");
+      });
+
+      const friendlyBackend = (backend) => {
+        if (!backend) return "Standard Check";
+        if (backend.includes("ftcn")) return "Cloud GPU · Face Motion Model";
+        if (backend.includes("aasist")) return "Cloud GPU · Voice Model";
+        if (backend.includes("lipinc")) return "Cloud GPU · Lip-Sync Model";
+        if (backend.includes("cpu_forensic_baseline")) return "Local Basic Telemetry";
+        if (backend.includes("compression")) return "Media Quality Check";
+        return "Automated Check";
+      };
+
+      const renderCard = (title, chipText, chipClass, scoreText, sourceText, descText) => {
+        const card = document.createElement("div");
+        card.className = "signal-card";
+        card.innerHTML = `
+          <div class="signal-head">
+            <span class="signal-name"></span>
+            <span class="chip ${chipClass}"></span>
+          </div>
+          <div class="signal-score"></div>
+          <div class="signal-source"></div>
+          <p class="signal-desc"></p>
+        `;
+        card.querySelector(".signal-name").textContent = title;
+        card.querySelector(".chip").textContent = chipText;
+        card.querySelector(".signal-score").textContent = scoreText;
+        card.querySelector(".signal-source").textContent = sourceText;
+        card.querySelector(".signal-desc").textContent = descText;
+        return card;
+      };
+
+      const renderDossier = (data) => {
+        const verdict = data.verdict || {};
+        const cal = verdict.calibration || {};
+        const prov = data.provenance || {};
+        const signals = Array.isArray(data.signals) ? data.signals : [];
+        const byName = Object.fromEntries(signals.map((s) => [s.name, s]));
+
+        // 1. Verdict banner
+        const label = verdict.label || "inconclusive";
+        verdictBanner.className = "verdict-banner " + (
+          label === "likely_fake" ? "fake" : label === "likely_real" ? "real" : "unclear"
+        );
+
+        if (label === "likely_fake") {
+          verdictTitle.textContent = "Likely Fake";
+          verdictBadge.textContent = verdict.band === "fake_high" ? "High AI Signal" : "Moderate AI Signal";
+          verdictSentence.textContent =
+            "Automated detectors found synthetic patterns above our alert threshold—treat this clip with caution and verify its original source.";
+        } else if (label === "likely_real") {
+          verdictTitle.textContent = "Likely Real";
+          verdictBadge.textContent = prov.status === "verified" ? "Verified Provenance" : "Low AI Signal";
+          verdictSentence.textContent = prov.status === "verified"
+            ? "Cryptographic Content Credentials (C2PA) verified cleanly with no conflicting manipulation signals."
+            : "No strong signs of AI manipulation were found above our review threshold, though no detector is 100% certain.";
+        } else {
+          verdictTitle.textContent = "Unclear / Needs Review";
+          verdictBadge.textContent = "Inconclusive Band";
+          verdictSentence.textContent =
+            "The evidence is mixed, compressed, or incomplete—this result is intentionally held for human review rather than guessing.";
+        }
+
+        // 2. Threshold meter
+        const lower = typeof cal.inconclusive_lower === "number" ? cal.inconclusive_lower : 0.35;
+        const upper = typeof cal.inconclusive_upper === "number" ? cal.inconclusive_upper : 0.65;
+        const prob = typeof cal.fused_fake_probability === "number" ? cal.fused_fake_probability : null;
+
+        meterBand.style.left = `${lower * 100}%`;
+        meterBand.style.width = `${Math.max(2, (upper - lower) * 100)}%`;
+        bandRangeLabel.textContent = `Inconclusive band: ${lower.toFixed(2)} – ${upper.toFixed(2)}`;
+
+        if (prob !== null) {
+          scoreSummary.textContent = `Fused score: ${prob.toFixed(2)} (${Math.round(prob * 100)}%)`;
+          meterMarker.style.left = `${Math.max(0, Math.min(100, prob * 100))}%`;
+          meterMarker.classList.remove("hidden");
+        } else {
+          scoreSummary.textContent = "Fused score: N/A";
+          meterMarker.classList.add("hidden");
+        }
+
+        // 3. Prominent compression / re-encoding false-positive caveat
+        const compSig = byName.compression_quality;
+        const compMetrics = (compSig && compSig.metrics) || {};
+        const isReencoded =
+          Boolean(cal.compression_degraded) ||
+          Boolean(compMetrics.compression_degraded) ||
+          Boolean(compMetrics.social_compressed_audio) ||
+          Boolean(compMetrics.lossy_audio) ||
+          prov.status === "stripped_or_reencoded" ||
+          (Array.isArray(prov.metadata_flags) && prov.metadata_flags.includes("reencoded_by_transcoder"));
+
+        if (isReencoded) {
+          caveatText.textContent =
+            "This file shows signs of social-media or messaging re-compression (such as WhatsApp AAC/H.264 re-encoding or stripped camera metadata). Heavy re-compression can trigger false positives on real, live-recorded videos—always verify the original source before acting on a 'Likely Fake' score.";
+          caveatBanner.classList.remove("hidden");
+        } else {
+          caveatBanner.classList.add("hidden");
+        }
+
+        // 4. Friendly status cards (Face, Voice, Lip-Sync, Compression)
+        cardsGrid.innerHTML = "";
+
+        // Face card
+        const face = byName.video_face;
+        if (!face || face.status === "not_applicable") {
+          cardsGrid.appendChild(renderCard(
+            "Face & Video", "Not Checked", "muted", "Skipped",
+            friendlyBackend(face && face.backend),
+            "No clear face was detected in sampled frames (or this is an audio-only file)."
+          ));
+        } else if (face.status === "unavailable") {
+          cardsGrid.appendChild(renderCard(
+            "Face & Video", "Unavailable", "warn", "—",
+            friendlyBackend(face.backend),
+            "Video frames could not be analyzed on this run."
+          ));
+        } else if (face.backend && face.backend.includes("cpu_forensic_baseline")) {
+          cardsGrid.appendChild(renderCard(
+            "Face & Video", "Basic Only", "warn", "Telemetry",
+            friendlyBackend(face.backend),
+            "GPU face model was not active; only basic local frame checks ran."
+          ));
+        } else {
+          const p = face.fake_probability ?? 0.5;
+          const pct = `${Math.round(p * 100)}% AI risk`;
+          const cls = p >= upper ? "danger" : p <= lower ? "ok" : "warn";
+          const tag = p >= upper ? "Flagged" : p <= lower ? "Looks Natural" : "Unclear";
+          cardsGrid.appendChild(renderCard(
+            "Face & Video", tag, cls, pct,
+            friendlyBackend(face.backend),
+            "Checked facial motion consistency across sampled video frames."
+          ));
+        }
+
+        // Voice card
+        const voice = byName.audio_spectrogram;
+        if (!voice || voice.status === "not_applicable") {
+          cardsGrid.appendChild(renderCard(
+            "Voice & Audio", "Not Checked", "muted", "No Audio",
+            friendlyBackend(voice && voice.backend),
+            "No audio track was found in this file."
+          ));
+        } else if (voice.status === "unavailable") {
+          cardsGrid.appendChild(renderCard(
+            "Voice & Audio", "Unavailable", "warn", "—",
+            friendlyBackend(voice.backend),
+            "Audio could not be decoded for voice analysis."
+          ));
+        } else if (voice.backend && voice.backend.includes("cpu_forensic_baseline")) {
+          cardsGrid.appendChild(renderCard(
+            "Voice & Audio", "Basic Only", "warn", "Telemetry",
+            friendlyBackend(voice.backend),
+            "GPU voice model was not active; only basic local audio checks ran."
+          ));
+        } else {
+          const p = voice.fake_probability ?? 0.5;
+          const pct = `${Math.round(p * 100)}% AI risk`;
+          const cls = p >= upper ? "danger" : p <= lower ? "ok" : "warn";
+          const tag = p >= upper ? "Flagged" : p <= lower ? "Looks Natural" : "Unclear";
+          const extra = compMetrics.lossy_audio ? " Note: compressed audio can raise voice scores." : "";
+          cardsGrid.appendChild(renderCard(
+            "Voice & Audio", tag, cls, pct,
+            friendlyBackend(voice.backend),
+            `Analyzed speech frequency patterns for synthetic voice artifacts.${extra}`
+          ));
+        }
+
+        // Lip-Sync card
+        const lip = byName.lip_sync;
+        if (!lip || lip.status === "not_applicable") {
+          cardsGrid.appendChild(renderCard(
+            "Lip-Sync", "Not Checked", "muted", "Skipped",
+            friendlyBackend(lip && lip.backend),
+            "Needs both a visible face and an audio track to check lip timing."
+          ));
+        } else if (lip.backend && lip.backend.includes("cpu_forensic_baseline")) {
+          cardsGrid.appendChild(renderCard(
+            "Lip-Sync", "Basic Check", "muted", "Coarse Sync",
+            friendlyBackend(lip.backend),
+            "Ran lightweight audio-motion alignment; neutral weight until GPU lip-sync is added."
+          ));
+        } else {
+          const p = lip.fake_probability ?? 0.5;
+          const cls = p >= upper ? "danger" : p <= lower ? "ok" : "warn";
+          cardsGrid.appendChild(renderCard(
+            "Lip-Sync", p >= upper ? "Mismatch" : "Aligned", cls, `${Math.round(p * 100)}% risk`,
+            friendlyBackend(lip.backend),
+            "Checked whether mouth movement matches the spoken audio."
+          ));
+        }
+
+        // Compression & Proof card
+        const compStatus = isReencoded ? "Re-Encoded" : "Clean";
+        const compCls = isReencoded ? "warn" : "ok";
+        const c2paLabel = prov.status === "verified"
+          ? "C2PA Verified"
+          : prov.c2pa_present
+            ? "C2PA Present (Unverified)"
+            : "No C2PA Proof";
+        const compDesc = isReencoded
+          ? "Compressed or stripped metadata (common on WhatsApp/social apps). Widens uncertainty."
+          : "Media quality is strong enough for forensic inspection.";
+        cardsGrid.appendChild(renderCard(
+          "Compression & Proof", compStatus, compCls, c2paLabel,
+          friendlyBackend(compSig && compSig.backend),
+          compDesc
+        ));
+
+        // 5. Technical Dossier JSON
+        lastDossierJson = JSON.stringify(data, null, 2);
+        dossierMeta.textContent = `Dossier ID: ${data.dossier_id || "—"} · SHA-256: ${(data.sha256 || "").slice(0, 16)}…`;
+        jsonOutput.textContent = lastDossierJson;
+
+        resultsSection.classList.remove("hidden");
+      };
+
+      const showError = (title, message) => {
+        errorTitle.textContent = title;
+        errorMessage.textContent = message;
+        errorBanner.classList.remove("hidden");
+      };
+
+      const runAnalysis = async () => {
+        if (!selectedFile) return;
+        errorBanner.classList.add("hidden");
+        resultsSection.classList.add("hidden");
+        loadingBar.classList.remove("hidden");
+        checkBtn.disabled = true;
+
+        const formData = new FormData();
+        formData.append("file", selectedFile);
+
+        const controller = new AbortController();
+        const timeoutId = setTimeout(() => controller.abort(), 260000);
+
+        try {
+          const res = await fetch("/analyze", {
+            method: "POST",
+            body: formData,
+            signal: controller.signal,
+          });
+          if (!res.ok) {
+            let friendly = "Please try again in a moment.";
+            if (res.status === 422) {
+              friendly = "This file format isn't supported or appears corrupted. Try a standard MP4, MOV, WAV, or MP3 file.";
+            } else if (res.status === 503) {
+              friendly = "The cloud GPU worker is warming up or temporarily busy. Click Retry in a few seconds.";
+            } else if (res.status === 413) {
+              friendly = "This file is too large for a single upload. Try a shorter clip.";
+            } else if (res.status === 400) {
+              friendly = "The uploaded file appears to be empty.";
+            }
+            showError(`Analysis stopped (HTTP ${res.status})`, friendly);
+            return;
+          }
+          const data = await res.json();
+          renderDossier(data);
+        } catch (err) {
+          if (err && err.name === "AbortError") {
+            showError("Request timed out", "The analysis took longer than expected (the GPU worker may be cold-starting). Click Retry.");
+          } else {
+            showError("Connection interrupted", "Could not reach the DeepfakeX server. Make sure the local server is running and click Retry.");
+          }
+        } finally {
+          clearTimeout(timeoutId);
+          loadingBar.classList.add("hidden");
+          checkBtn.disabled = !selectedFile;
+        }
+      };
+
+      checkBtn.addEventListener("click", runAnalysis);
+      retryBtn.addEventListener("click", runAnalysis);
+
+      copyJsonBtn.addEventListener("click", async () => {
+        if (!lastDossierJson) return;
+        try {
+          await navigator.clipboard.writeText(lastDossierJson);
+          copyJsonBtn.textContent = "Copied!";
+          setTimeout(() => { copyJsonBtn.textContent = "Copy JSON"; }, 1600);
+        } catch {
+          copyJsonBtn.textContent = "Copy failed";
+          setTimeout(() => { copyJsonBtn.textContent = "Copy JSON"; }, 1600);
+        }
+      });
+    })();
+  </script>
+</body>
+</html>
