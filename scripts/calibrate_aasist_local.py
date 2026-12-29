@@ -36,8 +36,8 @@ from deepfakex.detectors import _extract_mono_pcm  # noqa: E402
 from deepfakex.forensics import parse_ffprobe_metadata, run_ffprobe  # noqa: E402
 from gpu_worker.adapters import AASIST_MODEL_CONFIG, preprocess_aasist_audio  # noqa: E402
 
-AUDIO_EXTENSIONS = {".wav", ".flac", ".mp3", ".m4a", ".mp4", ".ogg", ".aac", ".opus", ".mov"}
-MOBILE_EXTENSIONS = {".mp4", ".mov", ".m4a", ".aac", ".opus", ".ogg"}
+AUDIO_EXTENSIONS = {".wav", ".flac", ".mp3", ".m4a", ".mp4", ".ogg", ".aac", ".opus", ".mov", ".webm"}
+MOBILE_EXTENSIONS = {".mp4", ".mov", ".m4a", ".aac", ".opus", ".ogg", ".webm"}
 MOBILE_NAME_HINTS = ("whatsapp", "vid_", "pxl_", "img_", "mobile", "phone", "aac_stress")
 
 

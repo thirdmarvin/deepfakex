@@ -97,14 +97,24 @@ def test_generate_audio_stress_variants_creates_aac_and_narrowband_with_manifest
     entries = generate_audio_stress_variants(
         input_dir=in_dir,
         output_dir=out_dir,
-        profiles=("whatsapp_aac_48k_64k", "narrowband_8k"),
+        profiles=(
+            "whatsapp_aac_48k_64k",
+            "social_mp3_44k_96k",
+            "social_opus_48k_48k",
+            "webrtc_webm_opus_48k_48k",
+            "narrowband_8k",
+        ),
     )
-    assert len(entries) == 2
+    assert len(entries) == 5
     by_profile = {e["profile"]: e for e in entries}
 
     assert by_profile["whatsapp_aac_48k_64k"]["audio_codec"] == "aac"
     assert by_profile["whatsapp_aac_48k_64k"]["sample_rate"] == 48000
+    assert by_profile["social_mp3_44k_96k"]["audio_codec"] == "mp3"
+    assert by_profile["social_mp3_44k_96k"]["sample_rate"] == 44100
+    assert by_profile["social_opus_48k_48k"]["audio_codec"] == "opus"
+    assert by_profile["webrtc_webm_opus_48k_48k"]["audio_codec"] == "opus"
     assert by_profile["narrowband_8k"]["sample_rate"] == 8000
 
     manifest = json.loads((out_dir / "manifest.json").read_text(encoding="utf-8"))
-    assert manifest["count"] == 2
+    assert manifest["count"] == 5

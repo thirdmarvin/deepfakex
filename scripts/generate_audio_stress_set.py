@@ -28,7 +28,7 @@ if str(REPO_ROOT / "src") not in sys.path:
 
 from deepfakex.forensics import parse_ffprobe_metadata, run_ffprobe  # noqa: E402
 
-AUDIO_EXTENSIONS = {".wav", ".flac", ".mp3", ".m4a", ".mp4", ".ogg", ".aac", ".opus"}
+AUDIO_EXTENSIONS = {".wav", ".flac", ".mp3", ".m4a", ".mp4", ".ogg", ".aac", ".opus", ".webm"}
 
 STRESS_PROFILES: dict[str, dict[str, Any]] = {
     "whatsapp_aac_48k_64k": {
@@ -39,8 +39,16 @@ STRESS_PROFILES: dict[str, dict[str, Any]] = {
         "ext": ".m4a",
         "args": ["-vn", "-c:a", "aac", "-b:a", "128k", "-ar", "48000", "-ac", "1"],
     },
+    "social_mp3_44k_96k": {
+        "ext": ".mp3",
+        "args": ["-vn", "-c:a", "libmp3lame", "-b:a", "96k", "-ar", "44100", "-ac", "1", "-map_metadata", "-1"],
+    },
     "social_opus_48k_48k": {
         "ext": ".ogg",
+        "args": ["-vn", "-c:a", "libopus", "-b:a", "48k", "-ar", "48000", "-ac", "1", "-map_metadata", "-1"],
+    },
+    "webrtc_webm_opus_48k_48k": {
+        "ext": ".webm",
         "args": ["-vn", "-c:a", "libopus", "-b:a", "48k", "-ar", "48000", "-ac", "1", "-map_metadata", "-1"],
     },
     "narrowband_8k": {
