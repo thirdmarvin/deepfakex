@@ -1,13 +1,11 @@
 """Pluggable GPU inference worker (/health, /infer) for Modal, RunPod, or Cloud Run GPU.
 
 Matches the exact JSON contract expected by deepfakex.detectors.query_remote_gpu_backend:
-POST /infer (multipart file) -> {"signals": [DetectorSignal, ...]}
+POST /infer (multipart file) -> {"device": ..., "signals": [DetectorSignal, ...]}
 
-Supports wiring external reference repos cloned in DEEPFAKEX_REFS_DIR:
-- ml-models/FTCN (video temporal coherence)
-- aasist (audio anti-spoofing)
-- LIPINC-V2 (lip-sync mouth inconsistency)
-- Future DESC SARAAB weights when released on Hugging Face
+Explicit backend labeling:
+- Active Modal GPU models: modal_gpu:cuda:ftcn_tt, modal_gpu:cuda:aasist
+- Local CPU fallback when checkpoints/PyTorch are absent: cpu_forensic_baseline
 """
 
 from __future__ import annotations
@@ -19,12 +17,13 @@ from typing import Any
 
 from fastapi import FastAPI, File, Header, HTTPException, UploadFile
 
-from deepfakex.detectors import (
-    analyze_audio_spectrogram_cpu,
-    analyze_lip_sync_cpu,
-    analyze_video_face_cpu,
-)
+from deepfakex.detectors import analyze_lip_sync_cpu
 from deepfakex.forensics import parse_ffprobe_metadata, run_ffprobe
+from gpu_worker.adapters import (
+    AASISTAdapter,
+    FTCNAdapter,
+    create_adapters_from_env,
+)
 
 try:
     import torch  # type: ignore[import-not-found]
@@ -33,11 +32,26 @@ except ImportError:
 
 app = FastAPI(title="DeepfakeX GPU Inference Worker", version="0.3.0")
 
+_ADAPTER_CACHE: dict[str, Any] = {}
+
+
+def _get_adapters() -> tuple[FTCNAdapter, AASISTAdapter]:
+    cache_key = (
+        os.environ.get("DEEPFAKEX_REFS_DIR", ""),
+        os.environ.get("FTCN_CHECKPOINT", ""),
+        os.environ.get("AASIST_CHECKPOINT", ""),
+    )
+    if _ADAPTER_CACHE.get("key") != cache_key:
+        ftcn, aasist = create_adapters_from_env()
+        _ADAPTER_CACHE["key"] = cache_key
+        _ADAPTER_CACHE["ftcn"] = ftcn
+        _ADAPTER_CACHE["aasist"] = aasist
+    return _ADAPTER_CACHE["ftcn"], _ADAPTER_CACHE["aasist"]
+
 
 def _worker_capabilities() -> dict[str, Any]:
+    ftcn, aasist = _get_adapters()
     refs_dir = Path(os.environ.get("DEEPFAKEX_REFS_DIR", "")).expanduser()
-    ftcn_ckpt = os.environ.get("FTCN_CHECKPOINT", "").strip()
-    aasist_ckpt = os.environ.get("AASIST_CHECKPOINT", "").strip()
     lipinc_ckpt = os.environ.get("LIPINC_CHECKPOINT", "").strip()
     saraab_repo = os.environ.get("SARAAB_MODEL_ID", "").strip()
 
@@ -49,10 +63,17 @@ def _worker_capabilities() -> dict[str, Any]:
         "device": device,
         "refs_dir_exists": bool(str(refs_dir) and refs_dir.is_dir()),
         "models": {
-            "ftcn_ready": bool(ftcn_ckpt and Path(ftcn_ckpt).is_file()),
-            "aasist_ready": bool(aasist_ckpt and Path(aasist_ckpt).is_file()),
+            "ftcn_ready": ftcn.is_ready(),
+            "aasist_ready": aasist.is_ready(),
             "lipinc_ready": bool(lipinc_ckpt and Path(lipinc_ckpt).is_file()),
             "saraab_configured": bool(saraab_repo),
+        },
+        "backends": {
+            "video_face": ftcn.backend_label if ftcn.is_ready() else "cpu_forensic_baseline",
+            "audio_spectrogram": (
+                aasist.backend_label if aasist.is_ready() else "cpu_forensic_baseline"
+            ),
+            "lip_sync": "cpu_forensic_baseline",
         },
     }
 
@@ -90,15 +111,10 @@ async def infer(
         caps = _worker_capabilities()
         device = caps["device"]
 
-        # Run baseline signal extraction and tag backend with worker device.
-        # Drop in FTCN / AASIST / LIPINC-V2 / SARAAB forward passes here once checkpoints are mounted.
-        video_sig, frames = analyze_video_face_cpu(tmp_path, media)
-        audio_sig, pcm = analyze_audio_spectrogram_cpu(tmp_path, media)
+        ftcn, aasist = _get_adapters()
+        video_sig, frames = ftcn.infer(tmp_path, media)
+        audio_sig, pcm = aasist.infer(tmp_path, media)
         lip_sig = analyze_lip_sync_cpu(frames, pcm)
-
-        video_sig.backend = f"gpu_worker:{device}:ftcn_adapter"
-        audio_sig.backend = f"gpu_worker:{device}:aasist_adapter"
-        lip_sig.backend = f"gpu_worker:{device}:lipinc_adapter"
 
         return {
             "device": device,

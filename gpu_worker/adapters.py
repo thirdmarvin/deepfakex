@@ -1,0 +1,565 @@
+"""PyTorch GPU adapters for FTCN (video/face) and AASIST (audio anti-spoofing).
+
+Designed for Modal (Python 3.11 + PyTorch 2.4.1/cu121 + L4 GPU) with graceful
+fallback to the local CPU forensic baseline when checkpoints or PyTorch are absent.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import logging
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+
+import httpx
+import numpy as np
+
+from deepfakex.detectors import (
+    _extract_mono_pcm,
+    analyze_audio_spectrogram_cpu,
+    analyze_video_face_cpu,
+)
+from deepfakex.schemas import ContainerMetadata, DetectorSignal
+
+try:
+    import torch  # type: ignore[import-not-found]
+except ImportError:
+    torch = None  # type: ignore[assignment]
+
+logger = logging.getLogger("deepfakex.gpu_worker")
+
+AASIST_MODEL_CONFIG: dict[str, Any] = {
+    "architecture": "AASIST",
+    "nb_samp": 64600,
+    "first_conv": 128,
+    "filts": [70, [1, 32], [32, 32], [32, 64], [64, 64]],
+    "gat_dims": [64, 32],
+    "pool_ratios": [0.5, 0.7, 0.5, 0.5],
+    "temperatures": [2.0, 2.0, 100.0, 100.0],
+}
+
+CHECKPOINT_SOURCES: dict[str, dict[str, str]] = {
+    "aasist": {
+        "filename": "aasist/AASIST.pth",
+        "local_ref_relpath": "aasist/models/weights/AASIST.pth",
+        "url": "https://raw.githubusercontent.com/clovaai/aasist/main/models/weights/AASIST.pth",
+    },
+    "aasist_l": {
+        "filename": "aasist/AASIST-L.pth",
+        "local_ref_relpath": "aasist/models/weights/AASIST-L.pth",
+        "url": "https://raw.githubusercontent.com/clovaai/aasist/main/models/weights/AASIST-L.pth",
+    },
+    "ftcn_tt": {
+        "filename": "ftcn/ftcn_tt.pth",
+        "local_ref_relpath": "",
+        "url": "https://github.com/yinglinzheng/FTCN/releases/download/weights/ftcn_tt.pth",
+    },
+}
+
+
+def verify_checkpoint_file(path: Path, min_bytes: int = 1024) -> int:
+    """Verify a checkpoint exists and is non-empty, logging its exact size."""
+    if not path.is_file():
+        raise RuntimeError(f"Checkpoint missing after sync: {path}")
+    size = path.stat().st_size
+    if size < min_bytes:
+        raise RuntimeError(
+            f"Checkpoint {path} is unexpectedly small ({size} bytes < {min_bytes} bytes)."
+        )
+    logger.info(
+        "Verified checkpoint %s: %d bytes (%.2f MB)",
+        path,
+        size,
+        size / (1024 * 1024),
+    )
+    return size
+
+
+def download_checkpoint(
+    url: str,
+    dest: Path,
+    min_bytes: int = 1024,
+    timeout_sec: float = 300.0,
+) -> int:
+    """Stream-download a checkpoint to dest, verify non-empty size, and log size."""
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp_dest = dest.with_suffix(dest.suffix + ".part")
+
+    try:
+        with httpx.stream("GET", url, follow_redirects=True, timeout=timeout_sec) as resp:
+            resp.raise_for_status()
+            with tmp_dest.open("wb") as handle:
+                for chunk in resp.iter_bytes(chunk_size=1024 * 1024):
+                    if chunk:
+                        handle.write(chunk)
+        tmp_dest.replace(dest)
+    except Exception:
+        tmp_dest.unlink(missing_ok=True)
+        raise
+
+    return verify_checkpoint_file(dest, min_bytes=min_bytes)
+
+
+def sync_checkpoint(
+    name: str,
+    weights_root: Path,
+    refs_dir: Path | None = None,
+    force: bool = False,
+) -> dict[str, Any]:
+    """Ensure a named checkpoint exists in weights_root, verifying non-empty size."""
+    spec = CHECKPOINT_SOURCES[name]
+    dest = weights_root / spec["filename"]
+
+    if dest.is_file() and not force and dest.stat().st_size >= 1024:
+        size = verify_checkpoint_file(dest)
+        return {"name": name, "path": str(dest), "size_bytes": size, "status": "cached"}
+
+    local_rel = spec.get("local_ref_relpath")
+    if refs_dir and local_rel:
+        candidate = refs_dir / local_rel
+        if candidate.is_file() and candidate.stat().st_size >= 1024:
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(candidate, dest)
+            size = verify_checkpoint_file(dest)
+            return {
+                "name": name,
+                "path": str(dest),
+                "size_bytes": size,
+                "status": "copied_from_refs",
+            }
+
+    size = download_checkpoint(spec["url"], dest)
+    return {"name": name, "path": str(dest), "size_bytes": size, "status": "downloaded"}
+
+
+def _get_device() -> str:
+    if torch is not None and torch.cuda.is_available():
+        return "cuda"
+    return "cpu"
+
+
+def _extract_rgb_frames(
+    file_path: Path,
+    ffmpeg_bin: str,
+    fps: float = 8.0,
+    max_frames: int = 64,
+    max_width: int = 640,
+) -> list[np.ndarray]:
+    """Decode sampled RGB frames via ffmpeg for face detection and FTCN clip assembly."""
+    # Probe scaled dimensions using an even-height 360p/480p stream via rawvideo
+    width = max_width
+    height = 360
+    cmd = [
+        ffmpeg_bin,
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-i",
+        str(file_path),
+        "-vf",
+        f"fps={fps},scale={width}:{height}",
+        "-frames:v",
+        str(max_frames),
+        "-f",
+        "rawvideo",
+        "-pix_fmt",
+        "rgb24",
+        "pipe:1",
+    ]
+    proc = subprocess.run(cmd, capture_output=True, check=False, timeout=45)
+    if proc.returncode != 0 or not proc.stdout:
+        return []
+
+    frame_bytes = width * height * 3
+    n_frames = len(proc.stdout) // frame_bytes
+    if n_frames == 0:
+        return []
+    arr = np.frombuffer(proc.stdout[: n_frames * frame_bytes], dtype=np.uint8)
+    arr = arr.reshape((n_frames, height, width, 3))
+    return [arr[i] for i in range(n_frames)]
+
+
+def _crop_faces_from_frames(
+    frames: list[np.ndarray],
+    target_size: int = 224,
+) -> list[np.ndarray]:
+    """Detect and crop primary face per frame using facenet-pytorch MTCNN or OpenCV Haar."""
+    if not frames:
+        return []
+
+    # 1. Prefer facenet-pytorch MTCNN when installed (GPU-accelerated on Modal)
+    try:
+        from facenet_pytorch import MTCNN  # type: ignore[import-not-found]
+        from PIL import Image  # type: ignore[import-not-found]
+
+        device = _get_device()
+        mtcnn = MTCNN(keep_all=False, device=device)
+        crops: list[np.ndarray] = []
+        for frame in frames:
+            img = Image.fromarray(frame)
+            boxes, _ = mtcnn.detect(img)
+            if boxes is None or len(boxes) == 0:
+                continue
+            x1, y1, x2, y2 = [int(v) for v in boxes[0]]
+            h, w, _ = frame.shape
+            x1, y1 = max(0, x1), max(0, y1)
+            x2, y2 = min(w, x2), min(h, y2)
+            if x2 - x1 < 16 or y2 - y1 < 16:
+                continue
+            crop = img.crop((x1, y1, x2, y2)).resize((target_size, target_size))
+            crops.append(np.asarray(crop, dtype=np.uint8))
+        return crops
+    except ImportError:
+        pass
+
+    # 2. Fallback to OpenCV Haar cascade if opencv-python-headless is available
+    try:
+        import cv2  # type: ignore[import-not-found]
+
+        cascade_path = Path(cv2.data.haarcascades) / "haarcascade_frontalface_default.xml"
+        detector = cv2.CascadeClassifier(str(cascade_path))
+        crops = []
+        for frame in frames:
+            gray = cv2.cvtColor(frame, cv2.COLOR_RGB2GRAY)
+            faces = detector.detectMultiScale(gray, scaleFactor=1.1, minNeighbors=5, minSize=(32, 32))
+            if len(faces) == 0:
+                continue
+            x, y, fw, fh = max(faces, key=lambda b: b[2] * b[3])
+            crop = cv2.resize(frame[y : y + fh, x : x + fw], (target_size, target_size))
+            crops.append(crop)
+        return crops
+    except ImportError:
+        return []
+
+
+class AASISTAdapter:
+    """Cached PyTorch AASIST audio anti-spoofing adapter with CPU baseline fallback."""
+
+    def __init__(self, checkpoint_path: Path | None, refs_dir: Path | None) -> None:
+        self.checkpoint_path = checkpoint_path
+        self.refs_dir = refs_dir
+        self.device = _get_device()
+        self._model: Any = None
+        self._load_error: str | None = None
+
+    @property
+    def backend_label(self) -> str:
+        return f"modal_gpu:{self.device}:aasist"
+
+    def is_ready(self) -> bool:
+        return bool(
+            torch is not None
+            and self.checkpoint_path
+            and self.checkpoint_path.is_file()
+            and self.refs_dir
+            and (self.refs_dir / "aasist" / "models" / "AASIST.py").is_file()
+        )
+
+    def _load_model(self) -> Any:
+        if self._model is not None:
+            return self._model
+        if not self.is_ready():
+            return None
+
+        module_path = self.refs_dir / "aasist" / "models" / "AASIST.py"  # type: ignore[operator]
+        try:
+            spec = importlib.util.spec_from_file_location("deepfakex_aasist_model", module_path)
+            if spec is None or spec.loader is None:
+                raise RuntimeError(f"Could not load module spec from {module_path}")
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+
+            model = mod.Model(AASIST_MODEL_CONFIG)
+            state = torch.load(
+                str(self.checkpoint_path),
+                map_location=self.device,
+                weights_only=False,
+            )
+            if isinstance(state, dict) and "state_dict" in state:
+                state = state["state_dict"]
+            model.load_state_dict(state, strict=False)
+            model.to(self.device)
+            model.eval()
+            self._model = model
+            return self._model
+        except Exception as exc:  # noqa: BLE001
+            self._load_error = str(exc)
+            logger.warning("Failed to load AASIST checkpoint %s: %s", self.checkpoint_path, exc)
+            return None
+
+    def infer(
+        self,
+        file_path: Path,
+        media: ContainerMetadata,
+        ffmpeg_bin: str | None = None,
+    ) -> tuple[DetectorSignal, np.ndarray | None]:
+        if not media.audio_streams:
+            return (
+                DetectorSignal(
+                    name="audio_spectrogram",
+                    status="not_applicable",
+                    backend=self.backend_label if self.is_ready() else "cpu_forensic_baseline",
+                    fake_probability=None,
+                    confidence=0.0,
+                    notes="No audio stream present.",
+                ),
+                None,
+            )
+
+        model = self._load_model()
+        if model is None:
+            sig, pcm = analyze_audio_spectrogram_cpu(file_path, media, ffmpeg_bin=ffmpeg_bin)
+            if self._load_error:
+                sig.notes = f"{sig.notes} (AASIST load fallback: {self._load_error})"
+            return sig, pcm
+
+        resolved_ffmpeg = ffmpeg_bin or shutil.which("ffmpeg")
+        if not resolved_ffmpeg:
+            return (
+                DetectorSignal(
+                    name="audio_spectrogram",
+                    status="unavailable",
+                    backend=self.backend_label,
+                    fake_probability=None,
+                    confidence=0.0,
+                    notes="ffmpeg is required to decode 16 kHz PCM for AASIST.",
+                ),
+                None,
+            )
+
+        pcm = _extract_mono_pcm(file_path, resolved_ffmpeg, sample_rate=16000)
+        if pcm is None or len(pcm) < 1600:
+            return (
+                DetectorSignal(
+                    name="audio_spectrogram",
+                    status="unavailable",
+                    backend=self.backend_label,
+                    fake_probability=None,
+                    confidence=0.0,
+                    notes="Insufficient audio samples for AASIST inference.",
+                ),
+                pcm,
+            )
+
+        nb_samp = int(AASIST_MODEL_CONFIG["nb_samp"])
+        windows: list[np.ndarray] = []
+        if len(pcm) < nb_samp:
+            reps = (nb_samp // len(pcm)) + 1
+            windows.append(np.tile(pcm, reps)[:nb_samp])
+        else:
+            hop = nb_samp // 2
+            for start in range(0, len(pcm) - nb_samp + 1, hop):
+                windows.append(pcm[start : start + nb_samp])
+                if len(windows) >= 8:
+                    break
+
+        batch = torch.from_numpy(np.stack(windows)).float().to(self.device)
+        with torch.inference_mode():
+            _, logits = model(batch)
+            probs = torch.softmax(logits, dim=-1)
+            # ASVspoof LA convention in clovaai/aasist: index 0 = spoof/fake, index 1 = bonafide
+            spoof_probs = probs[:, 0].detach().cpu().numpy()
+
+        mean_fake = float(np.clip(np.mean(spoof_probs), 0.0, 1.0))
+        return (
+            DetectorSignal(
+                name="audio_spectrogram",
+                status="ok",
+                backend=self.backend_label,
+                fake_probability=round(mean_fake, 4),
+                confidence=0.80,
+                metrics={
+                    "windows_evaluated": len(windows),
+                    "window_samples": nb_samp,
+                    "max_window_fake_prob": round(float(np.max(spoof_probs)), 4),
+                    "min_window_fake_prob": round(float(np.min(spoof_probs)), 4),
+                    "checkpoint": str(self.checkpoint_path.name) if self.checkpoint_path else None,
+                },
+                notes="AASIST PyTorch audio anti-spoofing inference completed.",
+            ),
+            pcm,
+        )
+
+
+class FTCNAdapter:
+    """Cached PyTorch FTCN+TT video/face adapter with explicit no-face & CPU fallback guards."""
+
+    def __init__(self, checkpoint_path: Path | None, refs_dir: Path | None) -> None:
+        self.checkpoint_path = checkpoint_path
+        self.refs_dir = refs_dir
+        self.device = _get_device()
+        self._model: Any = None
+        self._load_error: str | None = None
+
+    @property
+    def backend_label(self) -> str:
+        return f"modal_gpu:{self.device}:ftcn_tt"
+
+    def is_ready(self) -> bool:
+        return bool(
+            torch is not None
+            and self.checkpoint_path
+            and self.checkpoint_path.is_file()
+            and self.refs_dir
+            and (self.refs_dir / "ml-models" / "FTCN").is_dir()
+        )
+
+    def _load_model(self) -> Any:
+        if self._model is not None:
+            return self._model
+        if not self.is_ready():
+            return None
+
+        ftcn_dir = self.refs_dir / "ml-models" / "FTCN"  # type: ignore[operator]
+        try:
+            if str(ftcn_dir) not in sys.path:
+                sys.path.insert(0, str(ftcn_dir))
+
+            from config import config as ftcn_cfg  # type: ignore[import-not-found]
+            from utils.plugin_loader import PluginLoader  # type: ignore[import-not-found]
+
+            ftcn_cfg.init_with_yaml()
+            ftcn_cfg.update_with_yaml("ftcn_tt.yaml")
+            ftcn_cfg.freeze()
+
+            model = PluginLoader.get_classifier(ftcn_cfg.classifier_type)()
+            state = torch.load(
+                str(self.checkpoint_path),
+                map_location=self.device,
+                weights_only=False,
+            )
+            if isinstance(state, dict) and "state_dict" in state:
+                state = state["state_dict"]
+            cleaned = {
+                (k[7:] if k.startswith("module.") else k): v for k, v in state.items()
+            }
+            model.load_state_dict(cleaned, strict=False)
+            model.to(self.device)
+            model.eval()
+            self._model = model
+            return self._model
+        except Exception as exc:  # noqa: BLE001
+            self._load_error = str(exc)
+            logger.warning("Failed to load FTCN checkpoint %s: %s", self.checkpoint_path, exc)
+            return None
+
+    def infer(
+        self,
+        file_path: Path,
+        media: ContainerMetadata,
+        ffmpeg_bin: str | None = None,
+    ) -> tuple[DetectorSignal, np.ndarray | None]:
+        if not media.video_streams:
+            return (
+                DetectorSignal(
+                    name="video_face",
+                    status="not_applicable",
+                    backend=self.backend_label if self.is_ready() else "cpu_forensic_baseline",
+                    fake_probability=None,
+                    confidence=0.0,
+                    notes="No video stream present.",
+                ),
+                None,
+            )
+
+        model = self._load_model()
+        if model is None:
+            sig, gray_frames = analyze_video_face_cpu(file_path, media, ffmpeg_bin=ffmpeg_bin)
+            if self._load_error:
+                sig.notes = f"{sig.notes} (FTCN load fallback: {self._load_error})"
+            return sig, gray_frames
+
+        resolved_ffmpeg = ffmpeg_bin or shutil.which("ffmpeg")
+        if not resolved_ffmpeg:
+            return (
+                DetectorSignal(
+                    name="video_face",
+                    status="unavailable",
+                    backend=self.backend_label,
+                    fake_probability=None,
+                    confidence=0.0,
+                    notes="ffmpeg is required to decode video frames for FTCN.",
+                ),
+                None,
+            )
+
+        rgb_frames = _extract_rgb_frames(file_path, resolved_ffmpeg)
+        face_crops = _crop_faces_from_frames(rgb_frames, target_size=224)
+
+        # Safeguard: if no face is detected, never emit a bogus 0.5/real/fake score
+        if not face_crops:
+            return (
+                DetectorSignal(
+                    name="video_face",
+                    status="not_applicable",
+                    backend=self.backend_label,
+                    fake_probability=None,
+                    confidence=0.0,
+                    metrics={
+                        "sampled_frames": len(rgb_frames),
+                        "faces_detected": 0,
+                    },
+                    notes="No face detected in sampled frames; FTCN video/face check not applicable.",
+                ),
+                None,
+            )
+
+        clip_len = 32
+        if len(face_crops) < clip_len:
+            idxs = np.linspace(0, len(face_crops) - 1, clip_len).astype(int)
+            clip_frames = [face_crops[i] for i in idxs]
+        else:
+            clip_frames = face_crops[:clip_len]
+
+        # Build (B=1, C=3, T=32, H=224, W=224) normalized tensor
+        clip_np = np.stack(clip_frames, axis=0).astype(np.float32) / 255.0
+        mean = np.array([0.485, 0.456, 0.406], dtype=np.float32)
+        std = np.array([0.229, 0.224, 0.225], dtype=np.float32)
+        clip_np = (clip_np - mean) / std
+        tensor = torch.from_numpy(clip_np).permute(3, 0, 1, 2).unsqueeze(0).to(self.device)
+
+        with torch.inference_mode():
+            out = model(tensor)
+            logits = out["final_output"] if isinstance(out, dict) else out
+            if logits.ndim > 1 and logits.shape[-1] == 2:
+                fake_prob = float(torch.softmax(logits, dim=-1)[0, 1].item())
+            else:
+                fake_prob = float(torch.sigmoid(logits.reshape(-1)[0]).item())
+
+        gray_for_lipsync = np.stack(
+            [np.mean(f.astype(np.float32) / 255.0, axis=-1) for f in rgb_frames[:40]],
+            axis=0,
+        )
+        return (
+            DetectorSignal(
+                name="video_face",
+                status="ok",
+                backend=self.backend_label,
+                fake_probability=round(max(0.0, min(1.0, fake_prob)), 4),
+                confidence=0.85,
+                metrics={
+                    "sampled_frames": len(rgb_frames),
+                    "faces_detected": len(face_crops),
+                    "clip_frames": clip_len,
+                    "checkpoint": str(self.checkpoint_path.name) if self.checkpoint_path else None,
+                },
+                notes="FTCN+TT PyTorch temporal face-forgery inference completed.",
+            ),
+            gray_for_lipsync,
+        )
+
+
+def create_adapters_from_env() -> tuple[FTCNAdapter, AASISTAdapter]:
+    refs_env = os.environ.get("DEEPFAKEX_REFS_DIR", "").strip()
+    refs_dir = Path(refs_env).expanduser() if refs_env else None
+
+    ftcn_env = os.environ.get("FTCN_CHECKPOINT", "").strip()
+    aasist_env = os.environ.get("AASIST_CHECKPOINT", "").strip()
+
+    ftcn_ckpt = Path(ftcn_env).expanduser() if ftcn_env else None
+    aasist_ckpt = Path(aasist_env).expanduser() if aasist_env else None
+    return FTCNAdapter(ftcn_ckpt, refs_dir), AASISTAdapter(aasist_ckpt, refs_dir)
