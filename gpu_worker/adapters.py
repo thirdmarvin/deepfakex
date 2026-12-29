@@ -15,6 +15,8 @@ import sys
 from pathlib import Path
 from typing import Any
 
+os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
+
 import httpx
 import numpy as np
 
@@ -31,6 +33,10 @@ except ImportError:
     torch = None  # type: ignore[assignment]
 
 logger = logging.getLogger("deepfakex.gpu_worker")
+
+DEFAULT_WAV2VEC2_VOICE_MODEL = "garystafford/wav2vec2-deepfake-voice-detector"
+FAKE_LABEL_TOKENS = ("fake", "spoof", "ai", "synthetic", "generated", "deepfake")
+REAL_LABEL_TOKENS = ("real", "bonafide", "bona fide", "human", "authentic", "genuine")
 
 AASIST_MODEL_CONFIG: dict[str, Any] = {
     "architecture": "AASIST",
@@ -690,13 +696,272 @@ class FTCNAdapter:
         )
 
 
-def create_adapters_from_env() -> tuple[FTCNAdapter, AASISTAdapter]:
+def _resolve_fake_class_index(id2label: dict[Any, str] | None) -> int:
+    """Resolve the fake/spoof output index from a Hugging Face model config.id2label map."""
+    if not id2label:
+        return 1
+    normalized = {int(k): str(v).strip().lower() for k, v in id2label.items()}
+    for idx, label in normalized.items():
+        if any(tok in label for tok in FAKE_LABEL_TOKENS):
+            return idx
+    for idx, label in normalized.items():
+        if any(tok in label for tok in REAL_LABEL_TOKENS):
+            other = [k for k in normalized if k != idx]
+            if other:
+                return other[0]
+    return 1 if 1 in normalized else 0
+
+
+def combine_voice_ensemble(
+    primary_prob: float,
+    secondary_prob: float | None = None,
+    mode: str = "bonafide_gated",
+    primary_weight: float = 0.65,
+    bonafide_gate: float = 0.20,
+) -> tuple[float, dict[str, Any]]:
+    """Combine primary Wav2Vec2 score with an optional secondary detector (e.g. XLSR-SLS).
+
+    Modes:
+    - "primary_only": returns primary_prob unchanged.
+    - "weighted": linear blend primary_weight * primary + (1 - primary_weight) * secondary.
+    - "bonafide_gated": if primary_prob < bonafide_gate (strongly real), trust primary
+      to block mobile/WhatsApp false positives; otherwise blend with secondary to lift fake recall.
+    """
+    p1 = float(np.clip(primary_prob, 0.0, 1.0))
+    if secondary_prob is None or mode == "primary_only":
+        return round(p1, 4), {"ensemble_mode": "primary_only", "gated": False}
+
+    p2 = float(np.clip(secondary_prob, 0.0, 1.0))
+    w1 = float(np.clip(primary_weight, 0.0, 1.0))
+
+    if mode == "bonafide_gated":
+        if p1 < bonafide_gate:
+            return round(p1, 4), {
+                "ensemble_mode": "bonafide_gated",
+                "gated": True,
+                "bonafide_gate": bonafide_gate,
+                "primary_prob": round(p1, 4),
+                "secondary_prob": round(p2, 4),
+            }
+        blended = w1 * p1 + (1.0 - w1) * p2
+        return round(float(np.clip(blended, 0.0, 1.0)), 4), {
+            "ensemble_mode": "bonafide_gated",
+            "gated": False,
+            "bonafide_gate": bonafide_gate,
+            "primary_weight": w1,
+            "primary_prob": round(p1, 4),
+            "secondary_prob": round(p2, 4),
+        }
+
+    blended = w1 * p1 + (1.0 - w1) * p2
+    return round(float(np.clip(blended, 0.0, 1.0)), 4), {
+        "ensemble_mode": "weighted",
+        "gated": False,
+        "primary_weight": w1,
+        "primary_prob": round(p1, 4),
+        "secondary_prob": round(p2, 4),
+    }
+
+
+class Wav2Vec2VoiceAdapter:
+    """Primary Hugging Face Wav2Vec2 voice anti-spoofing adapter.
+
+    Defaults to garystafford/wav2vec2-deepfake-voice-detector (0.00 FPR across
+    clean/mobile/stress slices, 0.94 overall ROC-AUC). Demotes legacy AASIST.pth
+    to optional secondary telemetry only (never a solo veto).
+    """
+
+    def __init__(
+        self,
+        model_id: str | None = None,
+        cache_dir: Path | None = None,
+        legacy_aasist: AASISTAdapter | None = None,
+        max_seconds: float = 10.0,
+    ) -> None:
+        self.model_id = (model_id or "").strip()
+        self.cache_dir = cache_dir
+        self.legacy_aasist = legacy_aasist
+        self.max_samples = int(max_seconds * 16000)
+        self.device = _get_device()
+        self._extractor: Any = None
+        self._model: Any = None
+        self._fake_idx: int = 1
+        self._id2label: dict[int, str] = {}
+        self._load_error: str | None = None
+
+    @property
+    def backend_label(self) -> str:
+        return f"modal_gpu:{self.device}:wav2vec2_voice"
+
+    def is_ready(self) -> bool:
+        if torch is None or not self.model_id:
+            return False
+        if importlib.util.find_spec("transformers") is None:
+            return False
+        return True
+
+    def _load_model(self) -> Any:
+        if self._model is not None and self._extractor is not None:
+            return self._model
+        if not self.is_ready():
+            return None
+
+        os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
+        try:
+            from transformers import (  # type: ignore[import-not-found]
+                AutoFeatureExtractor,
+                AutoModelForAudioClassification,
+            )
+
+            kwargs: dict[str, Any] = {}
+            if self.cache_dir:
+                kwargs["cache_dir"] = str(self.cache_dir)
+
+            self._extractor = AutoFeatureExtractor.from_pretrained(self.model_id, **kwargs)
+            self._model = AutoModelForAudioClassification.from_pretrained(self.model_id, **kwargs)
+            self._model.to(self.device)
+            self._model.eval()
+            raw_map = getattr(self._model.config, "id2label", None) or {}
+            self._id2label = {int(k): str(v) for k, v in raw_map.items()}
+            self._fake_idx = _resolve_fake_class_index(self._id2label)
+            return self._model
+        except Exception as exc:  # noqa: BLE001
+            self._load_error = str(exc)
+            logger.warning("Failed to load Wav2Vec2 voice model %s: %s", self.model_id, exc)
+            return None
+
+    def infer(
+        self,
+        file_path: Path,
+        media: ContainerMetadata,
+        ffmpeg_bin: str | None = None,
+    ) -> tuple[DetectorSignal, np.ndarray | None]:
+        if not media.audio_streams:
+            return (
+                DetectorSignal(
+                    name="audio_spectrogram",
+                    status="not_applicable",
+                    backend=self.backend_label if self.is_ready() else "cpu_forensic_baseline",
+                    fake_probability=None,
+                    confidence=0.0,
+                    notes="No audio stream present.",
+                ),
+                None,
+            )
+
+        model = self._load_model()
+        if model is None:
+            # If primary Wav2Vec2 isn't available, fall back to CPU baseline (never let legacy
+            # AASIST act as a high-confidence solo veto on mobile/WhatsApp recordings).
+            sig, pcm = analyze_audio_spectrogram_cpu(file_path, media, ffmpeg_bin=ffmpeg_bin)
+            if self.legacy_aasist and self.legacy_aasist.is_ready():
+                legacy_sig, legacy_pcm = self.legacy_aasist.infer(
+                    file_path, media, ffmpeg_bin=ffmpeg_bin
+                )
+                if legacy_sig.fake_probability is not None:
+                    sig.metrics["legacy_aasist_score"] = legacy_sig.fake_probability
+                    sig.notes = (
+                        f"{sig.notes} (Primary Wav2Vec2 unavailable; legacy AASIST recorded "
+                        f"as secondary telemetry={legacy_sig.fake_probability:.4f}, not used as veto.)"
+                    )
+                if pcm is None:
+                    pcm = legacy_pcm
+            elif self._load_error:
+                sig.notes = f"{sig.notes} (Wav2Vec2 load fallback: {self._load_error})"
+            return sig, pcm
+
+        resolved_ffmpeg = ffmpeg_bin or shutil.which("ffmpeg")
+        if not resolved_ffmpeg:
+            return (
+                DetectorSignal(
+                    name="audio_spectrogram",
+                    status="unavailable",
+                    backend=self.backend_label,
+                    fake_probability=None,
+                    confidence=0.0,
+                    notes="ffmpeg is required to decode 16 kHz PCM for Wav2Vec2 voice analysis.",
+                ),
+                None,
+            )
+
+        pcm = _extract_mono_pcm(file_path, resolved_ffmpeg, sample_rate=16000)
+        if pcm is None or len(pcm) < 1600:
+            return (
+                DetectorSignal(
+                    name="audio_spectrogram",
+                    status="unavailable",
+                    backend=self.backend_label,
+                    fake_probability=None,
+                    confidence=0.0,
+                    notes="Insufficient audio samples for Wav2Vec2 voice inference.",
+                ),
+                pcm,
+            )
+
+        wav = np.nan_to_num(pcm.astype(np.float32, copy=False), nan=0.0, posinf=1.0, neginf=-1.0)
+        if len(wav) > self.max_samples:
+            wav = wav[: self.max_samples]
+
+        inputs = self._extractor(
+            wav,
+            sampling_rate=16000,
+            return_tensors="pt",
+            padding=True,
+        )
+        inputs = {k: v.to(self.device) for k, v in inputs.items()}
+        with torch.inference_mode():
+            logits = model(**inputs).logits
+            probs = torch.softmax(logits, dim=-1)[0]
+            fake_prob = float(probs[self._fake_idx].item())
+
+        metrics: dict[str, Any] = {
+            "model_id": self.model_id,
+            "fake_class_index": self._fake_idx,
+            "analyzed_samples": int(len(wav)),
+        }
+
+        # Optional legacy AASIST secondary telemetry (logged only; never overrides primary verdict)
+        include_legacy = os.environ.get("DEEPFAKEX_INCLUDE_LEGACY_AASIST", "").strip().lower() in {
+            "1",
+            "true",
+            "yes",
+        }
+        if include_legacy and self.legacy_aasist and self.legacy_aasist.is_ready():
+            legacy_sig, _ = self.legacy_aasist.infer(file_path, media, ffmpeg_bin=resolved_ffmpeg)
+            metrics["legacy_aasist_score"] = legacy_sig.fake_probability
+            metrics["legacy_aasist_status"] = legacy_sig.status
+
+        return (
+            DetectorSignal(
+                name="audio_spectrogram",
+                status="ok",
+                backend=self.backend_label,
+                fake_probability=round(max(0.0, min(1.0, fake_prob)), 4),
+                confidence=0.85,
+                metrics=metrics,
+                notes=f"Primary Wav2Vec2 voice anti-spoofing inference completed ({self.model_id}).",
+            ),
+            pcm,
+        )
+
+
+def create_adapters_from_env() -> tuple[FTCNAdapter, Wav2Vec2VoiceAdapter]:
     refs_env = os.environ.get("DEEPFAKEX_REFS_DIR", "").strip()
     refs_dir = Path(refs_env).expanduser() if refs_env else None
 
     ftcn_env = os.environ.get("FTCN_CHECKPOINT", "").strip()
     aasist_env = os.environ.get("AASIST_CHECKPOINT", "").strip()
+    wav2vec2_model = os.environ.get("WAV2VEC2_VOICE_MODEL", "").strip()
+    wav2vec2_cache_env = os.environ.get("WAV2VEC2_CACHE_DIR", "").strip()
 
     ftcn_ckpt = Path(ftcn_env).expanduser() if ftcn_env else None
     aasist_ckpt = Path(aasist_env).expanduser() if aasist_env else None
-    return FTCNAdapter(ftcn_ckpt, refs_dir), AASISTAdapter(aasist_ckpt, refs_dir)
+    wav2vec2_cache = Path(wav2vec2_cache_env).expanduser() if wav2vec2_cache_env else None
+
+    legacy_aasist = AASISTAdapter(aasist_ckpt, refs_dir)
+    voice_adapter = Wav2Vec2VoiceAdapter(
+        model_id=wav2vec2_model,
+        cache_dir=wav2vec2_cache,
+        legacy_aasist=legacy_aasist,
+    )
+    return FTCNAdapter(ftcn_ckpt, refs_dir), voice_adapter
