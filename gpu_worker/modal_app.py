@@ -107,8 +107,9 @@ def sync_weights(force: bool = False) -> dict[str, Any]:
 
 
 @app.function(
-    gpu="L4",
+    gpu=["L4", "T4", "A10G", "A100-40GB"],
     timeout=300,
+    scaledown_window=180,
     volumes={WEIGHTS_MOUNT: weights_vol},
 )
 @modal.asgi_app()

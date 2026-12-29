@@ -21,7 +21,7 @@ from fastapi import (
 )
 
 from deepfakex import __version__
-from deepfakex.detectors import is_gpu_backend_configured
+from deepfakex.detectors import GPUBackendError, is_gpu_backend_configured
 from deepfakex.forensics import FFprobeError, analyze_media_file
 from deepfakex.provenance import is_c2pa_sdk_available
 from deepfakex.schemas import AnalysisDossier, HealthResponse
@@ -114,6 +114,8 @@ async def analyze(
         return dossier
     except FFprobeError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except GPUBackendError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
     finally:
         await file.close()
         if tmp_path is not None and tmp_path.exists():
@@ -169,6 +171,8 @@ async def analyze_chunk(
         )
     except FFprobeError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except GPUBackendError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
     finally:
         await file.close()
         if tmp_path is not None and tmp_path.exists():

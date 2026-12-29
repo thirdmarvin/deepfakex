@@ -6,6 +6,7 @@ remote GPU / PyTorch backend hook (Modal, RunPod, Cloud Run GPU, or future DESC 
 
 from __future__ import annotations
 
+import logging
 import os
 import shutil
 import subprocess
@@ -17,9 +18,43 @@ import numpy as np
 
 from deepfakex.schemas import ContainerMetadata, DetectorSignal
 
+logger = logging.getLogger("deepfakex.detectors")
+
+DEFAULT_GPU_CONNECT_TIMEOUT_SEC = 30.0
+DEFAULT_GPU_READ_TIMEOUT_SEC = 240.0
+
+
+class GPUBackendError(RuntimeError):
+    """Raised when DEEPFAKEX_REQUIRE_GPU=1 and remote GPU inference fails or is unconfigured."""
+
 
 def is_gpu_backend_configured() -> bool:
     return bool(os.environ.get("DEEPFAKEX_GPU_BACKEND_URL", "").strip())
+
+
+def is_gpu_required() -> bool:
+    return os.environ.get("DEEPFAKEX_REQUIRE_GPU", "").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }
+
+
+def get_gpu_timeout_sec() -> float:
+    raw = os.environ.get("DEEPFAKEX_GPU_TIMEOUT_SEC", "").strip()
+    if not raw:
+        return DEFAULT_GPU_READ_TIMEOUT_SEC
+    try:
+        value = float(raw)
+        return value if value > 0 else DEFAULT_GPU_READ_TIMEOUT_SEC
+    except ValueError:
+        logger.warning(
+            "Invalid DEEPFAKEX_GPU_TIMEOUT_SEC=%r; falling back to %.1fs",
+            raw,
+            DEFAULT_GPU_READ_TIMEOUT_SEC,
+        )
+        return DEFAULT_GPU_READ_TIMEOUT_SEC
 
 
 def _resolve_ffmpeg(ffmpeg_bin: str | None = None) -> str | None:
@@ -412,31 +447,70 @@ def analyze_lip_sync_cpu(
 def query_remote_gpu_backend(
     file_path: Path,
     backend_url: str,
-    timeout_sec: float = 60.0,
+    timeout_sec: float | None = None,
+    require_gpu: bool = False,
 ) -> list[DetectorSignal] | None:
-    """Optional hook to delegate PyTorch video/audio/lip-sync inference to Modal/RunPod/Cloud Run GPU."""
+    """Delegate PyTorch video/audio/lip-sync inference to Modal/RunPod/Cloud Run GPU.
+
+    Uses connect=30s and read=DEEPFAKEX_GPU_TIMEOUT_SEC (default 240s). Logs explicit
+    error details before falling back to cpu_forensic_baseline, or raises GPUBackendError
+    when require_gpu=True.
+    """
     endpoint = backend_url.rstrip("/") + "/infer"
+    read_timeout = timeout_sec if timeout_sec is not None else get_gpu_timeout_sec()
+    timeout = httpx.Timeout(
+        connect=DEFAULT_GPU_CONNECT_TIMEOUT_SEC,
+        read=read_timeout,
+        write=60.0,
+        pool=DEFAULT_GPU_CONNECT_TIMEOUT_SEC,
+    )
+
     headers: dict[str, str] = {}
     api_key = os.environ.get("DEEPFAKEX_GPU_BACKEND_TOKEN", "").strip()
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
 
+    error_reason: str | None = None
     try:
         with file_path.open("rb") as handle:
             resp = httpx.post(
                 endpoint,
                 files={"file": (file_path.name, handle, "application/octet-stream")},
                 headers=headers,
-                timeout=timeout_sec,
+                timeout=timeout,
             )
         resp.raise_for_status()
         payload = resp.json()
         raw_signals = payload.get("signals") if isinstance(payload, dict) else None
         if not isinstance(raw_signals, list):
-            return None
-        return [DetectorSignal.model_validate(item) for item in raw_signals]
-    except Exception:  # noqa: BLE001 - fall back cleanly to CPU baseline if GPU service unreachable
-        return None
+            error_reason = (
+                f"Remote GPU backend {endpoint} returned unexpected JSON payload "
+                f"(missing 'signals' list): {str(payload)[:300]}"
+            )
+        else:
+            return [DetectorSignal.model_validate(item) for item in raw_signals]
+    except httpx.HTTPStatusError as exc:
+        body_snippet = (exc.response.text or "").strip().replace("\n", " ")[:400]
+        error_reason = (
+            f"Remote GPU backend {endpoint} returned HTTP {exc.response.status_code}: "
+            f"{body_snippet or '<empty body>'}"
+        )
+    except httpx.TimeoutException as exc:
+        error_reason = (
+            f"Remote GPU backend {endpoint} timed out ({type(exc).__name__}: "
+            f"connect={DEFAULT_GPU_CONNECT_TIMEOUT_SEC:.0f}s, read={read_timeout:.0f}s): {exc}"
+        )
+    except Exception as exc:  # noqa: BLE001
+        error_reason = (
+            f"Remote GPU backend {endpoint} request failed ({type(exc).__name__}): {exc}"
+        )
+
+    if require_gpu:
+        logger.error("%s (DEEPFAKEX_REQUIRE_GPU=1; aborting instead of CPU fallback)", error_reason)
+        raise GPUBackendError(error_reason)
+
+    logger.warning("%s — falling back to cpu_forensic_baseline", error_reason)
+    return None
 
 
 def run_detectors(
@@ -448,8 +522,19 @@ def run_detectors(
     signals: list[DetectorSignal] = [analyze_compression_quality(media)]
 
     backend_url = os.environ.get("DEEPFAKEX_GPU_BACKEND_URL", "").strip()
+    require_gpu = is_gpu_required()
+
+    if require_gpu and not backend_url:
+        msg = "DEEPFAKEX_REQUIRE_GPU=1 is set, but DEEPFAKEX_GPU_BACKEND_URL is not configured."
+        logger.error(msg)
+        raise GPUBackendError(msg)
+
     if backend_url:
-        remote_signals = query_remote_gpu_backend(file_path, backend_url)
+        remote_signals = query_remote_gpu_backend(
+            file_path,
+            backend_url,
+            require_gpu=require_gpu,
+        )
         if remote_signals:
             signals.extend(remote_signals)
             return signals

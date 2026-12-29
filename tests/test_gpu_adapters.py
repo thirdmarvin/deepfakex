@@ -147,3 +147,66 @@ def test_explicit_backend_labels_cuda_vs_local_cpu_fallback(
     signals = {s["name"]: s for s in resp.json()["signals"]}
     assert signals["video_face"]["backend"] == "cpu_forensic_baseline"
     assert signals["audio_spectrogram"]["backend"] == "cpu_forensic_baseline"
+
+
+def test_remote_gpu_timeout_env_and_error_logging_before_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    import httpx
+    from deepfakex.detectors import get_gpu_timeout_sec, query_remote_gpu_backend
+
+    monkeypatch.setenv("DEEPFAKEX_GPU_TIMEOUT_SEC", "195")
+    assert get_gpu_timeout_sec() == 195.0
+
+    captured_timeout: dict[str, httpx.Timeout] = {}
+
+    def _fake_post(*args, **kwargs):
+        captured_timeout["val"] = kwargs["timeout"]
+        raise httpx.ReadTimeout("timed out waiting for GPU_L4")
+
+    monkeypatch.setattr(httpx, "post", _fake_post)
+    sample = tmp_path / "dummy.mp4"
+    sample.write_bytes(b"fakebytes")
+
+    with caplog.at_level(logging.WARNING, logger="deepfakex.detectors"):
+        res = query_remote_gpu_backend(sample, "https://example.modal.run")
+    assert res is None
+    assert captured_timeout["val"].connect == 30.0
+    assert captured_timeout["val"].read == 195.0
+    assert "ReadTimeout" in caplog.text
+    assert "falling back to cpu_forensic_baseline" in caplog.text
+
+
+def test_require_gpu_raises_instead_of_cpu_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    import httpx
+    from deepfakex.app import app as main_app
+    from deepfakex.detectors import GPUBackendError, run_detectors
+
+    clip = _make_clip(tmp_path / "require_gpu.mp4", duration=2)
+    media = parse_ffprobe_metadata(run_ffprobe(clip), include_raw=False)
+
+    monkeypatch.setenv("DEEPFAKEX_REQUIRE_GPU", "1")
+    monkeypatch.setenv("DEEPFAKEX_GPU_BACKEND_URL", "https://example.modal.run")
+
+    def _fake_503(*args, **kwargs):
+        req = httpx.Request("POST", "https://example.modal.run/infer")
+        resp = httpx.Response(503, text="GPU queue overloaded", request=req)
+        raise httpx.HTTPStatusError("503", request=req, response=resp)
+
+    monkeypatch.setattr(httpx, "post", _fake_503)
+
+    with pytest.raises(GPUBackendError, match="HTTP 503.*GPU queue overloaded"):
+        run_detectors(clip, media)
+
+    # Also verify /analyze returns HTTP 503 cleanly when DEEPFAKEX_REQUIRE_GPU=1
+    client = TestClient(main_app)
+    with clip.open("rb") as handle:
+        resp = client.post("/analyze", files={"file": ("require_gpu.mp4", handle, "video/mp4")})
+    assert resp.status_code == 503
+    assert "GPU queue overloaded" in resp.json()["detail"]
+
