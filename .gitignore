@@ -22,6 +22,9 @@ samples/compressed/*
 !samples/compressed/.gitkeep
 outputs/*
 !outputs/.gitkeep
+!outputs/runs/
+outputs/runs/*
+!outputs/runs/.gitkeep
 
 # Environment secrets
 .env

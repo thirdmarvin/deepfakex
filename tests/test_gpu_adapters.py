@@ -210,3 +210,118 @@ def test_require_gpu_raises_instead_of_cpu_fallback(
     assert resp.status_code == 503
     assert "GPU queue overloaded" in resp.json()["detail"]
 
+
+def test_portrait_video_preserves_aspect_ratio_without_stretching(tmp_path: Path) -> None:
+    """9:16 portrait clips (e.g. WhatsApp mobile video) must be pillarboxed into 640x640, not stretched."""
+    import shutil
+
+    portrait_clip = tmp_path / "portrait_9x16.mp4"
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-y",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=white:s=360x640:d=1:r=8",
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+            str(portrait_clip),
+        ],
+        check=True,
+    )
+    ffmpeg_bin = shutil.which("ffmpeg")
+    assert ffmpeg_bin is not None
+
+    frames = adapters_mod._extract_rgb_frames(portrait_clip, ffmpeg_bin, fps=4.0, max_frames=4)
+    assert len(frames) >= 1
+    frame = frames[0]
+    assert frame.shape == (640, 640, 3)
+    # Left/right pillarbox borders must be black (<20), while center 360px column is white (>200)
+    assert float(frame[:, :80, :].mean()) < 20.0
+    assert float(frame[:, -80:, :].mean()) < 20.0
+    assert float(frame[:, 220:420, :].mean()) > 200.0
+
+
+def test_dual_gpu_ftcn_and_aasist_both_ok_in_same_run(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """Verify /infer can return both modal_gpu:cuda:ftcn_tt (ok) and modal_gpu:cuda:aasist (ok) together."""
+    from deepfakex.schemas import DetectorSignal
+    import gpu_worker.server as worker_server
+
+    clip = _make_clip(tmp_path / "face_visible.mp4", duration=2)
+
+    class _FakeFTCN:
+        backend_label = "modal_gpu:cuda:ftcn_tt"
+
+        def is_ready(self) -> bool:
+            return True
+
+        def infer(self, file_path: Path, media):
+            gray = np.zeros((8, 120, 160), dtype=np.float32)
+            return (
+                DetectorSignal(
+                    name="video_face",
+                    status="ok",
+                    backend=self.backend_label,
+                    fake_probability=0.88,
+                    confidence=0.85,
+                    metrics={"sampled_frames": 16, "faces_detected": 16, "clip_frames": 32},
+                    notes="FTCN+TT PyTorch temporal face-forgery inference completed.",
+                ),
+                gray,
+            )
+
+    class _FakeAASIST:
+        backend_label = "modal_gpu:cuda:aasist"
+
+        def is_ready(self) -> bool:
+            return True
+
+        def infer(self, file_path: Path, media):
+            pcm = np.zeros((32000,), dtype=np.float32)
+            return (
+                DetectorSignal(
+                    name="audio_spectrogram",
+                    status="ok",
+                    backend=self.backend_label,
+                    fake_probability=0.85,
+                    confidence=0.80,
+                    metrics={"windows_evaluated": 1},
+                    notes="AASIST PyTorch audio anti-spoofing inference completed.",
+                ),
+                pcm,
+            )
+
+    monkeypatch.delenv("DEEPFAKEX_GPU_BACKEND_TOKEN", raising=False)
+    monkeypatch.setattr(worker_server, "_get_adapters", lambda: (_FakeFTCN(), _FakeAASIST()))
+
+    client = TestClient(gpu_worker_app)
+    with clip.open("rb") as handle:
+        resp = client.post("/infer", files={"file": ("face_visible.mp4", handle, "video/mp4")})
+
+    assert resp.status_code == 200
+    signals = [DetectorSignal.model_validate(s) for s in resp.json()["signals"]]
+    by_name = {s.name: s for s in signals}
+
+    assert by_name["video_face"].status == "ok"
+    assert by_name["video_face"].backend == "modal_gpu:cuda:ftcn_tt"
+    assert by_name["audio_spectrogram"].status == "ok"
+    assert by_name["audio_spectrogram"].backend == "modal_gpu:cuda:aasist"
+
+    verdict = calibrate_verdict(ProvenanceSummary(status="missing"), signals)
+    assert verdict.label == "likely_fake"
+    assert verdict.band in {"fake_moderate", "fake_high"}
+    assert verdict.calibration.fused_fake_probability is not None
+    assert verdict.calibration.fused_fake_probability > 0.80
+    assert "video_face" in verdict.calibration.weights_used
+    assert "audio_spectrogram" in verdict.calibration.weights_used
+
+

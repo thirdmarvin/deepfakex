@@ -146,13 +146,15 @@ def _extract_rgb_frames(
     file_path: Path,
     ffmpeg_bin: str,
     fps: float = 8.0,
-    max_frames: int = 64,
-    max_width: int = 640,
+    max_frames: int = 96,
+    canvas_size: int = 640,
 ) -> list[np.ndarray]:
-    """Decode sampled RGB frames via ffmpeg for face detection and FTCN clip assembly."""
-    # Probe scaled dimensions using an even-height 360p/480p stream via rawvideo
-    width = max_width
-    height = 360
+    """Decode sampled RGB frames via ffmpeg, preserving portrait/landscape aspect ratio."""
+    vf = (
+        f"fps={fps},"
+        f"scale={canvas_size}:{canvas_size}:force_original_aspect_ratio=decrease,"
+        f"pad={canvas_size}:{canvas_size}:(ow-iw)/2:(oh-ih)/2:black"
+    )
     cmd = [
         ffmpeg_bin,
         "-hide_banner",
@@ -161,7 +163,7 @@ def _extract_rgb_frames(
         "-i",
         str(file_path),
         "-vf",
-        f"fps={fps},scale={width}:{height}",
+        vf,
         "-frames:v",
         str(max_frames),
         "-f",
@@ -174,12 +176,12 @@ def _extract_rgb_frames(
     if proc.returncode != 0 or not proc.stdout:
         return []
 
-    frame_bytes = width * height * 3
+    frame_bytes = canvas_size * canvas_size * 3
     n_frames = len(proc.stdout) // frame_bytes
     if n_frames == 0:
         return []
     arr = np.frombuffer(proc.stdout[: n_frames * frame_bytes], dtype=np.uint8)
-    arr = arr.reshape((n_frames, height, width, 3))
+    arr = arr.reshape((n_frames, canvas_size, canvas_size, 3))
     return [arr[i] for i in range(n_frames)]
 
 
@@ -203,6 +205,7 @@ def _crop_faces_from_frames(
         for name in (
             "haarcascade_frontalface_default.xml",
             "haarcascade_frontalface_alt2.xml",
+            "haarcascade_profileface.xml",
         )
         if (cascade_dir / name).is_file()
     ]
@@ -211,14 +214,14 @@ def _crop_faces_from_frames(
 
     crops: list[np.ndarray] = []
     for frame in frames:
-        gray = cv2.cvtColor(frame, cv2.COLOR_RGB2GRAY)
+        gray = cv2.equalizeHist(cv2.cvtColor(frame, cv2.COLOR_RGB2GRAY))
         faces: Any = ()
         for detector in detectors:
             faces = detector.detectMultiScale(
                 gray,
                 scaleFactor=1.1,
-                minNeighbors=5,
-                minSize=(32, 32),
+                minNeighbors=3,
+                minSize=(28, 28),
             )
             if len(faces) > 0:
                 break
