@@ -80,12 +80,14 @@ def test_wav2vec2_adapter_label_and_legacy_aasist_demoted_to_telemetry(tmp_path:
     adapter.device = "cuda"
     assert adapter.backend_label == "modal_gpu:cuda:wav2vec2_voice"
 
-    # When primary Wav2Vec2 cannot load (e.g. no torch/transformers locally), legacy AASIST
-    # must ONLY be recorded as secondary telemetry—never promoted to a high-confidence veto.
+    # When primary Wav2Vec2 cannot load (e.g. PyTorch/transformers mismatch), legacy AASIST
+    # must ONLY be recorded as secondary telemetry AND load_error must be surfaced in metrics.
+    adapter._load_error = "PyTorch >= 2.6 required"
     adapter._load_model = lambda: None  # type: ignore[method-assign]
     sig, _ = adapter.infer(clip, media)
     assert sig.backend == "cpu_forensic_baseline"
     assert sig.confidence <= 0.25
+    assert sig.metrics["load_error"] == "PyTorch >= 2.6 required"
     assert sig.metrics["legacy_aasist_score"] == 0.89
     assert "not used as veto" in sig.notes
 

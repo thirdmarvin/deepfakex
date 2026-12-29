@@ -991,6 +991,9 @@ class Wav2Vec2VoiceAdapter:
         model = self._load_model()
         if model is None:
             sig, pcm = analyze_audio_spectrogram_cpu(file_path, media, ffmpeg_bin=ffmpeg_bin)
+            if self._load_error:
+                sig.metrics["load_error"] = self._load_error
+                sig.notes = f"{sig.notes} (Wav2Vec2 load fallback: {self._load_error})"
             if self.legacy_aasist and self.legacy_aasist.is_ready():
                 legacy_sig, legacy_pcm = self.legacy_aasist.infer(
                     file_path, media, ffmpeg_bin=ffmpeg_bin
@@ -1003,8 +1006,6 @@ class Wav2Vec2VoiceAdapter:
                     )
                 if pcm is None:
                     pcm = legacy_pcm
-            elif self._load_error:
-                sig.notes = f"{sig.notes} (Wav2Vec2 load fallback: {self._load_error})"
             return sig, pcm
 
         resolved_ffmpeg = ffmpeg_bin or shutil.which("ffmpeg")
@@ -1074,6 +1075,8 @@ class Wav2Vec2VoiceAdapter:
             "analyzed_samples": int(len(wav)),
             **ens_meta,
         }
+        if self.xlsr_sls and getattr(self.xlsr_sls, "_load_error", None):
+            metrics["xlsr_sls_load_error"] = self.xlsr_sls._load_error
 
         include_legacy = os.environ.get("DEEPFAKEX_INCLUDE_LEGACY_AASIST", "").strip().lower() in {
             "1",

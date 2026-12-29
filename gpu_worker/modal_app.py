@@ -56,7 +56,7 @@ image = (
         "soundfile>=0.12.1",
         "pyyaml>=6.0.2",
         "timm>=1.0.0",
-        "transformers>=4.46.0",
+        "transformers==4.49.0",
         "huggingface_hub>=0.26.0",
         "onnxruntime>=1.19.0",
     )
