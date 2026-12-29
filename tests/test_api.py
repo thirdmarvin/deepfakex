@@ -51,7 +51,7 @@ def test_health_endpoint(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Non
     assert body["status"] == "ok"
     assert body["ffprobe_available"] is True
     assert body["c2pa_available"] is True
-    assert body["phase"] == 2
+    assert body["phase"] == 3
 
 
 def test_analyze_valid_mp4_and_save_dossier(
