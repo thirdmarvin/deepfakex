@@ -325,3 +325,27 @@ def test_dual_gpu_ftcn_and_aasist_both_ok_in_same_run(
     assert "audio_spectrogram" in verdict.calibration.weights_used
 
 
+def test_preprocess_aasist_audio_normalizes_clipping_and_filters_silence() -> None:
+    """Verify AASIST audio preprocessing removes DC offset, prevents clipping, pads/slices to 64600, and drops silent windows."""
+    # Build 2 windows: first window pure silence, second window loud clipped sine with DC offset
+    t = np.linspace(0, 4.04, 64600, endpoint=False, dtype=np.float32)
+    silent_seg = np.zeros(64600, dtype=np.float32)
+    loud_seg = (1.25 * np.sin(2.0 * np.pi * 440.0 * t) + 0.15).astype(np.float32)
+    pcm = np.concatenate([silent_seg, loud_seg])
+
+    windows, stats = adapters_mod.preprocess_aasist_audio(pcm, nb_samp=64600)
+    assert len(windows) >= 1
+    assert all(w.shape == (64600,) for w in windows)
+    assert all(float(np.max(np.abs(w))) <= 1.0 for w in windows)
+    assert stats["clipped_samples_before_norm"] > 0
+    assert stats["active_windows"] < stats["total_windows"]
+
+    # Short clip (< 64600 samples) must be tiled cleanly to exact 64600 length
+    short_pcm = (0.1 * np.sin(2.0 * np.pi * 300.0 * t[:16000])).astype(np.float32)
+    short_windows, _ = adapters_mod.preprocess_aasist_audio(short_pcm, nb_samp=64600)
+    assert len(short_windows) == 1
+    assert short_windows[0].shape == (64600,)
+    assert float(np.max(np.abs(short_windows[0]))) <= 1.0
+
+
+

@@ -51,7 +51,7 @@ def calibrate_verdict(
     weight_total = 0.0
     weights_used: dict[str, float] = {}
     max_signal_confidence = 0.0
-    high_conf_modalities: list[str] = []
+    high_conf_signals: list[DetectorSignal] = []
 
     for sig in signals:
         if sig.name not in BASE_SIGNAL_WEIGHTS:
@@ -64,8 +64,9 @@ def calibrate_verdict(
         weights_used[sig.name] = round(eff_weight, 4)
         max_signal_confidence = max(max_signal_confidence, sig.confidence)
         if sig.confidence >= MIN_TOTAL_EFFECTIVE_CONFIDENCE:
-            high_conf_modalities.append(sig.name)
+            high_conf_signals.append(sig)
 
+    high_conf_modalities = [s.name for s in high_conf_signals]
     single_modality = len(high_conf_modalities) == 1
     audio_only_uncorroborated = single_modality and high_conf_modalities == ["audio_spectrogram"]
     audio_compression_risk = (
@@ -174,7 +175,33 @@ def calibrate_verdict(
             calibration=calibration,
         )
 
-    # 5. Calibrated decision bands when GPU / high-confidence detectors are active
+    # 5. Multi-modal corroboration guardrail: if multiple high-confidence GPU signals ran,
+    #    do NOT let a single-signal spike (e.g. audio=0.93) push a clip to likely_fake when
+    #    its counterpart (e.g. video_face=0.50) is inconclusive or real.
+    flagging_fake = [
+        s for s in high_conf_signals if s.fake_probability is not None and s.fake_probability > upper
+    ]
+    non_flagging = [
+        s for s in high_conf_signals if s.fake_probability is not None and s.fake_probability <= upper
+    ]
+    if fused_prob > upper and len(flagging_fake) == 1 and len(non_flagging) >= 1:
+        spiked = flagging_fake[0]
+        counterparts = ", ".join(
+            f"{s.name}={s.fake_probability:.2f}" for s in non_flagging if s.fake_probability is not None
+        )
+        return VerdictSummary(
+            label="inconclusive",
+            confidence=round(abs(fused_prob - 0.5) * 2.0 * effective_damping, 4),
+            band="inconclusive",
+            rationale=(
+                f"Single-signal spike ({spiked.name}={spiked.fake_probability:.2f}) without "
+                f"multi-modal corroboration ({counterparts} remained inconclusive/real). "
+                "Held as Unclear / Needs Review to prevent single-modality false positives."
+            ),
+            calibration=calibration,
+        )
+
+    # 6. Calibrated decision bands when GPU / high-confidence detectors are active
     if lower <= fused_prob <= upper:
         return VerdictSummary(
             label="inconclusive",

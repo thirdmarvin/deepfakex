@@ -244,3 +244,50 @@ def test_single_modality_cannot_emit_fake_high_without_corroboration() -> None:
     assert verdict.label == "likely_fake"
     assert verdict.band == "fake_moderate"
 
+
+def test_audio_spike_with_inconclusive_face_and_neutral_lipsync_returns_inconclusive() -> None:
+    """Regression test for real camera-roll clip (VID_20261229_220832.mp4).
+
+    Audio high (0.93) + Face inconclusive (0.50) + Lip-sync neutral baseline (0.50)
+    must return inconclusive ('Unclear / Needs Review'), NOT likely_fake.
+    """
+    provenance = ProvenanceSummary(status="missing", c2pa_present=False)
+    signals = [
+        DetectorSignal(
+            name="compression_quality",
+            status="ok",
+            backend="ffprobe_compression_analyzer",
+            confidence=1.0,
+            metrics={"effective_quality_factor": 1.0, "compression_degraded": False},
+        ),
+        DetectorSignal(
+            name="video_face",
+            status="ok",
+            backend="modal_gpu:cuda:ftcn_tt",
+            fake_probability=0.50,
+            confidence=0.85,
+        ),
+        DetectorSignal(
+            name="audio_spectrogram",
+            status="ok",
+            backend="modal_gpu:cuda:aasist",
+            fake_probability=0.93,
+            confidence=0.80,
+        ),
+        DetectorSignal(
+            name="lip_sync",
+            status="ok",
+            backend="cpu_forensic_baseline",
+            fake_probability=0.50,
+            confidence=0.15,
+        ),
+    ]
+
+    verdict = calibrate_verdict(provenance, signals)
+    assert verdict.label == "inconclusive"
+    assert verdict.band == "inconclusive"
+    assert "Single-signal spike" in verdict.rationale
+    assert "audio_spectrogram=0.93" in verdict.rationale
+    assert "video_face=0.50" in verdict.rationale
+
+

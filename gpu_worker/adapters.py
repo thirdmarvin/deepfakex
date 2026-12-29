@@ -305,6 +305,72 @@ def _crop_faces_from_frames(
     return []
 
 
+def preprocess_aasist_audio(
+    pcm: np.ndarray,
+    nb_samp: int = 64600,
+    max_windows: int = 8,
+    silence_rms_threshold: float = 0.005,
+) -> tuple[list[np.ndarray], dict[str, Any]]:
+    """Clean, normalize, and slice 16 kHz mono PCM into exact 64,600-sample AASIST windows.
+
+    Matches clovaai/aasist (ASVspoof 2019 LA 16-bit FLAC range [-1, 1]):
+    - Replaces non-finite values and removes DC offset.
+    - Prevents AAC floating-point clipping by scaling down if peak > 1.0, and gently
+      normalizes very quiet speech without amplifying pure silence.
+    - Pads short clips by repeating (matching clovaai/aasist data_utils.pad).
+    - Filters out silence-only windows when active-speech windows exist.
+    """
+    clean = np.nan_to_num(pcm.astype(np.float32, copy=False), nan=0.0, posinf=1.0, neginf=-1.0)
+    if len(clean) == 0:
+        return [], {"clipped_samples": 0, "peak_abs": 0.0, "active_windows": 0, "total_windows": 0}
+
+    clipped_samples = int(np.sum(np.abs(clean) > 1.0))
+
+    raw_windows: list[np.ndarray] = []
+    if len(clean) < nb_samp:
+        reps = (nb_samp // len(clean)) + 1
+        raw_windows.append(np.tile(clean, reps)[:nb_samp].astype(np.float32))
+    else:
+        hop = nb_samp // 2
+        for start in range(0, len(clean) - nb_samp + 1, hop):
+            raw_windows.append(clean[start : start + nb_samp].astype(np.float32))
+            if len(raw_windows) >= max_windows:
+                break
+
+    # Remove DC offset per window so a biased speech segment never shifts silent windows
+    centered_windows = [w - float(np.mean(w)) for w in raw_windows]
+    peak = max((float(np.max(np.abs(w))) for w in centered_windows), default=0.0)
+
+    scale = 1.0
+    if peak > 1.0:
+        # AAC float decode can exceed +/-1.0; scale cleanly into [-0.98, 0.98] without hard-clipping
+        scale = 0.98 / peak
+    elif 0.01 < peak < 0.25:
+        # Quiet handheld mic recording: bring speech into normal ASVspoof dynamic range
+        scale = 0.50 / peak
+
+    norm_windows = [
+        np.clip(w * scale, -1.0, 1.0).astype(np.float32) for w in centered_windows
+    ]
+
+    active_windows = [
+        w for w in norm_windows if float(np.sqrt(np.mean(w * w))) >= silence_rms_threshold
+    ]
+    selected = active_windows if active_windows else norm_windows
+
+    stats = {
+        "clipped_samples_before_norm": clipped_samples,
+        "peak_abs_before_norm": round(peak, 4),
+        "rms_mean": round(
+            float(np.mean([float(np.sqrt(np.mean(w * w))) for w in selected])), 5
+        ),
+        "total_windows": len(norm_windows),
+        "active_windows": len(active_windows),
+        "window_samples": nb_samp,
+    }
+    return selected, stats
+
+
 class AASISTAdapter:
     """Cached PyTorch AASIST audio anti-spoofing adapter with CPU baseline fallback."""
 
@@ -415,16 +481,19 @@ class AASISTAdapter:
             )
 
         nb_samp = int(AASIST_MODEL_CONFIG["nb_samp"])
-        windows: list[np.ndarray] = []
-        if len(pcm) < nb_samp:
-            reps = (nb_samp // len(pcm)) + 1
-            windows.append(np.tile(pcm, reps)[:nb_samp])
-        else:
-            hop = nb_samp // 2
-            for start in range(0, len(pcm) - nb_samp + 1, hop):
-                windows.append(pcm[start : start + nb_samp])
-                if len(windows) >= 8:
-                    break
+        windows, prep_stats = preprocess_aasist_audio(pcm, nb_samp=nb_samp)
+        if not windows:
+            return (
+                DetectorSignal(
+                    name="audio_spectrogram",
+                    status="unavailable",
+                    backend=self.backend_label,
+                    fake_probability=None,
+                    confidence=0.0,
+                    notes="No usable audio windows extracted for AASIST.",
+                ),
+                pcm,
+            )
 
         batch = torch.from_numpy(np.stack(windows)).float().to(self.device)
         with torch.inference_mode():
@@ -433,22 +502,24 @@ class AASISTAdapter:
             # ASVspoof LA convention in clovaai/aasist: index 0 = spoof/fake, index 1 = bonafide
             spoof_probs = probs[:, 0].detach().cpu().numpy()
 
-        mean_fake = float(np.clip(np.mean(spoof_probs), 0.0, 1.0))
+        # Median across active speech windows resists single-window noise/codec spikes
+        agg_fake = float(np.clip(np.median(spoof_probs), 0.0, 1.0))
         return (
             DetectorSignal(
                 name="audio_spectrogram",
                 status="ok",
                 backend=self.backend_label,
-                fake_probability=round(mean_fake, 4),
+                fake_probability=round(agg_fake, 4),
                 confidence=0.80,
                 metrics={
+                    **prep_stats,
                     "windows_evaluated": len(windows),
-                    "window_samples": nb_samp,
+                    "mean_window_fake_prob": round(float(np.mean(spoof_probs)), 4),
                     "max_window_fake_prob": round(float(np.max(spoof_probs)), 4),
                     "min_window_fake_prob": round(float(np.min(spoof_probs)), 4),
                     "checkpoint": str(self.checkpoint_path.name) if self.checkpoint_path else None,
                 },
-                notes="AASIST PyTorch audio anti-spoofing inference completed.",
+                notes="AASIST PyTorch audio anti-spoofing inference completed (DC-removed, anti-clipping normalized, active-window median).",
             ),
             pcm,
         )
