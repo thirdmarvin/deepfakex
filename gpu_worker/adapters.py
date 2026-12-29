@@ -345,9 +345,6 @@ def preprocess_aasist_audio(
     if peak > 1.0:
         # AAC float decode can exceed +/-1.0; scale cleanly into [-0.98, 0.98] without hard-clipping
         scale = 0.98 / peak
-    elif 0.01 < peak < 0.25:
-        # Quiet handheld mic recording: bring speech into normal ASVspoof dynamic range
-        scale = 0.50 / peak
 
     norm_windows = [
         np.clip(w * scale, -1.0, 1.0).astype(np.float32) for w in centered_windows
@@ -416,7 +413,7 @@ class AASISTAdapter:
             )
             if isinstance(state, dict) and "state_dict" in state:
                 state = state["state_dict"]
-            model.load_state_dict(state, strict=False)
+            model.load_state_dict(state, strict=True)
             model.to(self.device)
             model.eval()
             self._model = model
