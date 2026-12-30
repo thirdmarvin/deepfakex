@@ -311,6 +311,49 @@ def calibrate_verdict(
                     calibration=calibration,
                 )
 
+            # Strict no-C2PA escalation: escalate to likely_fake (fake_moderate) even without C2PA
+            # ONLY when ALL hold:
+            #  - audio_spectrogram >= 0.75 or wav2vec2_score >= 0.90
+            #  - video_face < 0.05 across all evaluated clip windows AND faces_detected > 0
+            #  - has_audio_stream is true (not silent_video) and audio signal status == "ok"
+            v_metrics = video_high_conf.metrics or {}
+            faces_detected_raw = v_metrics.get("faces_detected")
+            has_valid_faces = (
+                video_high_conf.status == "ok"
+                and isinstance(faces_detected_raw, (int, float))
+                and faces_detected_raw > 0
+            )
+            window_probs: list[float] = []
+            raw_windows = v_metrics.get("clip_windows")
+            if isinstance(raw_windows, list):
+                for w in raw_windows:
+                    if isinstance(w, dict) and isinstance(w.get("fake_probability"), (int, float)):
+                        window_probs.append(float(w["fake_probability"]))
+            if not window_probs and isinstance(v_metrics.get("clip_probs"), list):
+                for p in v_metrics["clip_probs"]:
+                    if isinstance(p, (int, float)):
+                        window_probs.append(float(p))
+            all_windows_near_zero = v_prob < 0.05 and all(p < 0.05 for p in window_probs)
+            strict_audio_hit = a_prob >= 0.75 or (w2v_score is not None and w2v_score >= 0.90)
+            has_audio_stream = (not silent_video) and (audio_high_conf.status == "ok")
+
+            if strict_audio_hit and all_windows_near_zero and has_valid_faces and has_audio_stream:
+                calibration.escalation_reason = "modality_conflict_strict_no_c2pa_fake"
+                esc_conf = round(max(a_prob, (w2v_score or 0.0) * 0.90) * effective_damping, 4)
+                return VerdictSummary(
+                    label="likely_fake",
+                    confidence=min(1.0, esc_conf),
+                    band="fake_moderate",
+                    rationale=(
+                        f"MODALITY_CONFLICT (strict_no_c2pa_fake): High-confidence synthetic audio "
+                        f"(audio_spectrogram={a_prob:.4f}{w2v_note}; noisy-OR={noisy_or:.4f}) "
+                        f"with near-zero video_face ({v_prob:.4f} < 0.05 across evaluated windows, "
+                        f"faces_detected={int(faces_detected_raw)}). "
+                        f"Escalated to likely_fake despite missing C2PA (raw linear fused={fused_prob:.4f})."
+                    ),
+                    calibration=calibration,
+                )
+
             calibration.escalation_reason = "modality_conflict_suspicious_audio"
             return VerdictSummary(
                 label="inconclusive",

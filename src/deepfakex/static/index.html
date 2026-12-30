@@ -140,6 +140,8 @@
       display: flex;
       justify-content: space-between;
       align-items: center;
+      flex-wrap: wrap;
+      gap: 6px 12px;
       padding: 10px 14px;
       border-bottom: 1px solid var(--border);
       font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
@@ -374,6 +376,22 @@
     @media (max-width: 900px) {
       .studio-grid { grid-template-columns: 1fr; }
     }
+    @media (max-width: 480px) {
+      .panel-head {
+        font-size: 0.7rem;
+        letter-spacing: 0.04em;
+        gap: 6px 10px;
+        padding: 9px 12px;
+      }
+      .panel-head > span {
+        min-width: 0;
+        max-width: 100%;
+        overflow-wrap: anywhere;
+      }
+      .action-footer {
+        gap: 6px;
+      }
+    }
     @media print {
       body { background: #ffffff !important; color: #000000 !important; padding: 0; }
       header, .toolbar, .studio-grid, .error-banner, #techDetails { display: none !important; }
@@ -440,7 +458,7 @@
             Select or record a video to open the live forensic examination player.<br/>
             Real-time frame stepping, clip-window scrubbing, and face-landmark overlay render here.
           </div>
-          <video id="previewVideo" playsinline controlslist="nodownload"></video>
+          <video id="previewVideo" playsinline webkit-playsinline controlslist="nodownload"></video>
           <canvas id="overlayCanvas"></canvas>
         </div>
         <div class="timeline-box">
@@ -793,7 +811,7 @@
         return;
       }
       if (streams.length === 0) {
-        audioTrackBadge.textContent = "No audio track";
+        audioTrackBadge.textContent = "No audio";
         audioTrackBadge.classList.remove("hidden");
         unmuteBtn.classList.add("hidden");
         return;
@@ -1208,6 +1226,8 @@
       const rows = [
         ["Verdict / Band", `${v.label} (${v.band})${report.quality_floor_code ? " [" + report.quality_floor_code + "]" : ""}`],
         ["Fused Score / Cutoff", `${v.fused_fake_probability ?? "n/a"} | operating_cutoff=${report.operating_cutoff}`],
+        ["Modality Conflict / Escalation", `${report.modality_conflict ? "YES" : "NO"} | rule=${report.escalation_reason || "none"}`],
+        ["C2PA AI Generator", report.c2pa_ai_generator || "none"],
         ["Calibration Flag", report.calibration_status],
         ["Overlay Provenance", report.overlay_source],
         ["File", `${f.filename || "n/a"} (${f.size_bytes ?? "n/a"} bytes)`],
@@ -1385,10 +1405,13 @@
         roIntegrity.textContent = `${report.model_provenance.checkpoint || "local_cpu_baseline"} (${report.git_commit})`;
 
         if (report.modality_conflict) {
+          const escNote = report.escalation_reason === "modality_conflict_strict_no_c2pa_fake"
+            ? "escalated to likely_fake (strict no-C2PA rule)."
+            : "prevented likely_real override.";
           conflictBannerMsg.textContent =
             `video_face=${vf.fake_probability ?? "n/a"} vs audio_spectrogram=${au.fake_probability ?? "n/a"}${w2vTxt} ` +
             `(linear fused=${report.verdict.fused_fake_probability ?? "n/a"}, cutoff=${report.operating_cutoff}, ` +
-            `rule=${report.escalation_reason || "modality_conflict"}) — prevented likely_real override.`;
+            `rule=${report.escalation_reason || "modality_conflict"}) — ${escNote}`;
           conflictBanner.style.display = "block";
         }
 

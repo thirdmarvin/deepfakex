@@ -469,3 +469,107 @@ def test_heygen_fake_mp4_regression_modality_conflict_and_c2pa_provenance() -> N
     assert "MODALITY_CONFLICT" in verdict_no_c2pa.rationale
 
 
+def test_strict_no_c2pa_modality_conflict_escalation_and_guards() -> None:
+    """Strict no-C2PA rule escalates to likely_fake (fake_moderate) ONLY when ALL guards hold:
+    - audio_spectrogram >= 0.75 OR wav2vec2_score >= 0.90
+    - video_face < 0.05 across all evaluated clip windows AND faces_detected > 0
+    - has_audio_stream is true (not silent_video) and audio signal status == 'ok'
+    Raw ML fused_fake_probability must remain untouched.
+    """
+    no_c2pa = ProvenanceSummary(status="missing", c2pa_present=False)
+
+    def _make_signals(
+        *,
+        audio_prob: float = 0.78,
+        w2v_score: float = 0.92,
+        video_prob: float = 0.002,
+        clip_probs: list[float] | None = None,
+        faces_detected: int = 96,
+        audio_stream_count: int = 1,
+    ) -> list[DetectorSignal]:
+        return [
+            DetectorSignal(
+                name="compression_quality",
+                status="ok",
+                backend="ffprobe_compression_analyzer",
+                confidence=1.0,
+                metrics={
+                    "effective_quality_factor": 1.0,
+                    "compression_degraded": False,
+                    "video_stream_count": 1,
+                    "audio_stream_count": audio_stream_count,
+                    "audio_codec": "aac" if audio_stream_count > 0 else None,
+                },
+            ),
+            DetectorSignal(
+                name="video_face",
+                status="ok",
+                backend="modal_gpu:cuda:ftcn_tt",
+                fake_probability=video_prob,
+                confidence=0.85,
+                metrics={
+                    "sampled_frames": 96,
+                    "faces_detected": faces_detected,
+                    "clip_probs": clip_probs if clip_probs is not None else [0.001, 0.002, 0.003],
+                    "alignment_mode": "yunet_clip_locked_5pt",
+                },
+            ),
+            DetectorSignal(
+                name="audio_spectrogram",
+                status="ok",
+                backend="modal_gpu:cuda:wav2vec2_xlsr_ensemble",
+                fake_probability=audio_prob,
+                confidence=0.85,
+                metrics={"wav2vec2_score": w2v_score, "xlsr_sls_score": 0.36, "primary_weight": 0.75},
+            ),
+            DetectorSignal(
+                name="lip_sync",
+                status="ok",
+                backend="cpu_forensic_baseline",
+                fake_probability=0.50,
+                confidence=0.15,
+            ),
+        ]
+
+    # 1. All strict criteria met via wav2vec2 >= 0.90 (even with audio_prob=0.69 < 0.75)
+    v_strict_w2v = calibrate_verdict(no_c2pa, _make_signals(audio_prob=0.69, w2v_score=0.91))
+    assert v_strict_w2v.label == "likely_fake"
+    assert v_strict_w2v.band == "fake_moderate"
+    assert v_strict_w2v.calibration.modality_conflict is True
+    assert v_strict_w2v.calibration.escalation_reason == "modality_conflict_strict_no_c2pa_fake"
+    assert v_strict_w2v.calibration.inconclusive_upper == 0.55
+    assert v_strict_w2v.calibration.fused_fake_probability is not None
+    assert v_strict_w2v.calibration.fused_fake_probability < 0.35
+
+    # 2. All strict criteria met via audio_spectrogram >= 0.75 (with w2v_score=0.88 < 0.90)
+    v_strict_ens = calibrate_verdict(no_c2pa, _make_signals(audio_prob=0.76, w2v_score=0.88))
+    assert v_strict_ens.label == "likely_fake"
+    assert v_strict_ens.band == "fake_moderate"
+    assert v_strict_ens.calibration.escalation_reason == "modality_conflict_strict_no_c2pa_fake"
+
+    # 3. Guardrail: one clip window >= 0.05 -> must stay inconclusive (modality_conflict_suspicious_audio)
+    v_window_fail = calibrate_verdict(
+        no_c2pa,
+        _make_signals(audio_prob=0.80, w2v_score=0.95, video_prob=0.02, clip_probs=[0.001, 0.06, 0.001]),
+    )
+    assert v_window_fail.label == "inconclusive"
+    assert v_window_fail.calibration.escalation_reason == "modality_conflict_suspicious_audio"
+
+    # 4. Guardrail: faces_detected == 0 -> must NOT escalate to likely_fake
+    v_no_faces = calibrate_verdict(
+        no_c2pa,
+        _make_signals(audio_prob=0.80, w2v_score=0.95, video_prob=0.001, faces_detected=0),
+    )
+    assert v_no_faces.label == "inconclusive"
+    assert v_no_faces.calibration.escalation_reason != "modality_conflict_strict_no_c2pa_fake"
+
+    # 5. Guardrail: silent video (audio_stream_count == 0) -> must NOT fire strict no-C2PA audio escalation
+    v_silent = calibrate_verdict(
+        no_c2pa,
+        _make_signals(audio_prob=0.85, w2v_score=0.95, video_prob=0.001, audio_stream_count=0),
+    )
+    assert v_silent.label == "likely_real"
+    assert v_silent.calibration.escalation_reason is None
+
+
+
