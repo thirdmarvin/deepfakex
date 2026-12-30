@@ -221,6 +221,92 @@ def compute_fused_fallback(
     return round(weighted / total_w, 4)
 
 
+def compute_threshold_sweep(
+    real_scores: list[float],
+    fake_scores: list[float],
+    step: float = 0.01,
+    min_cutoff: float = 0.20,
+    max_cutoff: float = 0.80,
+) -> dict[str, Any]:
+    """Sweep candidate cutoffs to find Youden's J, best F1, and target-FPR operating points."""
+    if not real_scores or not fake_scores:
+        return {
+            "best_youden_j": None,
+            "best_f1": None,
+            "max_tpr_at_fpr_0": None,
+            "max_tpr_at_fpr_le_05": None,
+            "grid": [],
+        }
+
+    n_real = len(real_scores)
+    n_fake = len(fake_scores)
+    cutoffs: list[float] = []
+    cur = min_cutoff
+    while cur <= max_cutoff + 1e-9:
+        cutoffs.append(round(cur, 4))
+        cur += step
+
+    grid: list[dict[str, float]] = []
+    for c in cutoffs:
+        tp = sum(1 for x in fake_scores if x >= c)
+        fp = sum(1 for x in real_scores if x >= c)
+        fn = n_fake - tp
+        tpr = tp / n_fake
+        fpr = fp / n_real
+        youden_j = tpr - fpr
+        prec = tp / (tp + fp) if (tp + fp) > 0 else 0.0
+        f1 = (2.0 * prec * tpr / (prec + tpr)) if (prec + tpr) > 0 else 0.0
+        grid.append(
+            {
+                "cutoff": c,
+                "tpr": round(tpr, 4),
+                "fpr": round(fpr, 4),
+                "youden_j": round(youden_j, 4),
+                "f1": round(f1, 4),
+                "tp": tp,
+                "fp": fp,
+                "fn": fn,
+            }
+        )
+
+    best_youden = max(grid, key=lambda r: (r["youden_j"], -r["fpr"], r["tpr"]))
+    best_f1 = max(grid, key=lambda r: (r["f1"], -r["fpr"], r["tpr"]))
+    fpr0 = [r for r in grid if r["fpr"] == 0.0]
+    fpr05 = [r for r in grid if r["fpr"] <= 0.05]
+    best_fpr0 = max(fpr0, key=lambda r: (r["tpr"], -r["cutoff"])) if fpr0 else None
+    best_fpr05 = max(fpr05, key=lambda r: (r["tpr"], -r["fpr"], -r["cutoff"])) if fpr05 else None
+
+    return {
+        "best_youden_j": best_youden,
+        "best_f1": best_f1,
+        "max_tpr_at_fpr_0": best_fpr0,
+        "max_tpr_at_fpr_le_05": best_fpr05,
+        "grid": [r for r in grid if round(r["cutoff"] * 100) % 5 == 0],
+    }
+
+
+def compute_score_histogram(
+    real_scores: list[float],
+    fake_scores: list[float],
+    bin_width: float = 0.05,
+) -> list[dict[str, Any]]:
+    """Build 0.05-wide score histogram bins across [0.00, 1.00] for real vs fake."""
+    n_bins = int(round(1.0 / bin_width))
+    bins: list[dict[str, Any]] = []
+    for i in range(n_bins):
+        lo = round(i * bin_width, 4)
+        hi = round((i + 1) * bin_width, 4)
+        if i == n_bins - 1:
+            rc = sum(1 for x in real_scores if lo <= x <= hi)
+            fc = sum(1 for x in fake_scores if lo <= x <= hi)
+        else:
+            rc = sum(1 for x in real_scores if lo <= x < hi)
+            fc = sum(1 for x in fake_scores if lo <= x < hi)
+        if rc > 0 or fc > 0:
+            bins.append({"range": f"[{lo:.2f}, {hi:.2f})", "real": rc, "fake": fc})
+    return bins
+
+
 def compute_modality_metrics(
     records: list[dict[str, Any]],
     score_key: str,
@@ -228,7 +314,7 @@ def compute_modality_metrics(
     inconclusive_low: float = 0.35,
     inconclusive_high: float = 0.65,
 ) -> dict[str, Any]:
-    """Compute ROC-AUC, TPR@cutoff, FPR@cutoff, and distributions for one score column."""
+    """Compute ROC-AUC, TPR@cutoff, FPR@cutoff, threshold sweep, histogram, and distributions."""
     real_vals = [float(r[score_key]) for r in records if r["label"] == "real" and r.get(score_key) is not None]
     fake_vals = [float(r[score_key]) for r in records if r["label"] == "fake" and r.get(score_key) is not None]
 
@@ -254,6 +340,8 @@ def compute_modality_metrics(
         "inconclusive_rate_fake": inc_fake,
         "real_stats": _summarize_scores(real_vals),
         "fake_stats": _summarize_scores(fake_vals),
+        "threshold_sweep": compute_threshold_sweep(real_vals, fake_vals),
+        "histogram": compute_score_histogram(real_vals, fake_vals),
     }
 
 
@@ -277,6 +365,7 @@ def evaluate_calibration(
         "duplicates_flagged": 0,
         "unreadable_flagged": 0,
         "excluded_guard_violations": 0,
+        "invalid_validation_clips": [],
         "by_csv": {},
     }
 
@@ -299,6 +388,17 @@ def evaluate_calibration(
                 is_valid = _parse_bool(row.get("valid_for_infer"))
                 if is_valid:
                     valid_in_file += 1
+                else:
+                    validation_summary["invalid_validation_clips"].append(
+                        {
+                            "csv": vcsv.name,
+                            "filename": (row.get("filename") or rel).strip(),
+                            "is_duplicate": _parse_bool(row.get("is_duplicate")),
+                            "duplicate_of": (row.get("duplicate_of") or "").strip(),
+                            "frames_readable": _parse_bool(row.get("frames_readable")),
+                            "reason": (row.get("reason") or "").strip(),
+                        }
+                    )
                 if _parse_bool(row.get("is_duplicate")):
                     dups_in_file += 1
                 if not _parse_bool(row.get("frames_readable")):
@@ -544,6 +644,69 @@ def print_report(report: dict[str, Any]) -> None:
                 f"{_fmt(g['video_face_mean'])} | {_fmt(g.get(f'video_face_{rk}'))} | "
                 f"{_fmt(g['audio_mean'])} | {_fmt(g['fused_mean'])} | {_fmt(g.get(f'fused_{rk}'))} |"
             )
+
+    # Threshold calibration sweep summary (video_face & fused)
+    print("\n### Threshold Calibration Sweep (0.20–0.80, step=0.01)")
+    print("| Modality | Criterion | Cutoff | TPR | FPR | Youden J | F1 |")
+    print("| :--- | :--- | ---: | ---: | ---: | ---: | ---: |")
+    for mod in ("video_face", "fused"):
+        sw = (report["metrics"][mod].get("threshold_sweep") or {})
+        for label_name, key in (
+            ("Best Youden J", "best_youden_j"),
+            ("Best F1", "best_f1"),
+            ("Max TPR @ FPR=0.00", "max_tpr_at_fpr_0"),
+            ("Max TPR @ FPR<=0.05", "max_tpr_at_fpr_le_05"),
+        ):
+            pt = sw.get(key)
+            if not pt:
+                continue
+            print(
+                f"| {mod} | {label_name} | {pt['cutoff']:.2f} | "
+                f"{pt['tpr']:.4f} | {pt['fpr']:.4f} | {pt['youden_j']:.4f} | {pt['f1']:.4f} |"
+            )
+
+    vf_hist = report["metrics"]["video_face"].get("histogram") or []
+    if vf_hist:
+        print("\n### video_face Score Histogram (0.05 bins)")
+        print("| Bin | Real | Fake |")
+        print("| :--- | ---: | ---: |")
+        for b in vf_hist:
+            print(f"| {b['range']} | {b['real']} | {b['fake']} |")
+
+    invalid_clips = integ.get("invalid_validation_clips") or []
+    missing_clips = integ.get("missing_from_resume_log") or []
+    failed_clips = integ.get("failed_clips") or []
+    if invalid_clips or missing_clips or failed_clips:
+        print("\n### Filtered / Missing / Failed Clips")
+        for c in invalid_clips:
+            print(
+                f"  [FILTERED] {c['csv']}: {c['filename']} "
+                f"(dup={c['is_duplicate']}, frames_ok={c['frames_readable']}, reason={c['reason']})"
+            )
+        for fn in missing_clips:
+            print(f"  [MISSING_FROM_LOG] {fn}")
+        for c in failed_clips:
+            print(f"  [FAILED] [{c['bucket']}] {c['filename']} ({c['status']}): {c['error']}")
+
+    outliers = report.get("outliers") or {}
+    hi_real = outliers.get("highest_real_video_face") or []
+    lo_fake = outliers.get("lowest_fake_video_face") or []
+    if hi_real or lo_fake:
+        print("\n### Hardest Outliers (video_face)")
+        if hi_real:
+            print("  Highest-scoring Reals:")
+            for r in hi_real:
+                print(
+                    f"    - {r['filename']} (gen={r['generator']}): "
+                    f"face={_fmt(r['video_face'])}, audio={_fmt(r['audio_spectrogram'])}, fused={_fmt(r['fused'])}"
+                )
+        if lo_fake:
+            print("  Lowest-scoring Fakes:")
+            for r in lo_fake:
+                print(
+                    f"    - {r['filename']} (gen={r['generator']}): "
+                    f"face={_fmt(r['video_face'])}, audio={_fmt(r['audio_spectrogram'])}, fused={_fmt(r['fused'])}"
+                )
 
 
 def main(argv: list[str] | None = None) -> int:

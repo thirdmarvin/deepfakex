@@ -173,10 +173,14 @@ def test_evaluate_calibration_metrics_end_to_end_with_per_generator_and_integrit
     assert vf["roc_auc"] == 1.0
     assert vf["tpr_at_cutoff"] == 1.0
     assert vf["fpr_at_cutoff"] == 0.0
+    assert vf["threshold_sweep"]["best_youden_j"]["youden_j"] == 1.0
+    assert vf["threshold_sweep"]["max_tpr_at_fpr_0"]["tpr"] == 1.0
+    assert len(vf["histogram"]) >= 2
 
     fused = report["metrics"]["fused"]
     assert fused["roc_auc"] == 1.0
     assert fused["fpr_at_cutoff"] == 0.0
+    assert report["integrity"]["invalid_validation_clips"] == []
 
     gens = {(g["label"], g["generator"]) for g in report["per_generator"]}
     assert ("fake", "FF++_Deepfakes") in gens
