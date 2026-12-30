@@ -264,3 +264,44 @@ def test_run_modal_infer_45_reads_both_csvs_skips_bucket_pattern_and_logs_resume
     assert {r["bucket"] for r in log_rows} == {"fake", "real"}
     assert sum(1 for r in log_rows if r["status"] == "skipped_existing") == 1
     assert sum(1 for r in log_rows if r["status"] == "ok") == 2
+
+
+def test_balanced_200_expansion_and_subfolder_collision_safety(tmp_path: Path) -> None:
+    from pull_ff_c23_200 import FAKE_GENERATORS, select_balanced_expansion
+    from run_modal_infer_45 import build_clip_base, find_existing_json
+
+    remote_files: list[str] = []
+    for i in range(80):
+        remote_files.append(f"FaceForensics++_C23/original/{i:03d}.mp4")
+    for gen in FAKE_GENERATORS:
+        for i in range(30):
+            remote_files.append(f"FaceForensics++_C23/{gen}/{i:03d}_{i+1:03d}.mp4")
+    remote_files.append("DeepFake-Eval-2024/Deepfakes/999.mp4")
+
+    existing_real = {f"{i:03d}.mp4" for i in range(20)}
+    existing_fake = {"000_001.mp4"}
+    plan = select_balanced_expansion(
+        remote_files=remote_files,
+        existing_real_names=existing_real,
+        existing_fake_names=existing_fake,
+        add_real=51,
+        add_fake=56,
+    )
+    assert len(plan["real"]) == 51
+    assert len(plan["fake"]) == 56
+    assert all(Path(r).name not in existing_real for r in plan["real"])
+    by_gen = {g: sum(1 for gg, _ in plan["fake"] if gg == g) for g in FAKE_GENERATORS}
+    assert by_gen == {"Deepfakes": 14, "Face2Face": 14, "FaceSwap": 14, "NeuralTextures": 14}
+
+    # Subfolder-safe skip: Deepfakes/000_003.mp4 and FaceSwap/000_003.mp4 must NOT collide
+    assert build_clip_base("000_003.mp4", "FaceForensics++_C23/Deepfakes/000_003.mp4") == "Deepfakes_000_003"
+    assert build_clip_base("000_003.mp4", "FaceForensics++_C23/FaceSwap/000_003.mp4") == "FaceSwap_000_003"
+    assert build_clip_base("000_003.mp4", "000_003.mp4") == "000_003"
+
+    runs_dir = tmp_path / "runs"
+    runs_dir.mkdir(parents=True, exist_ok=True)
+    df_json = runs_dir / "modal_infer_fake_Deepfakes_000_003_20261230_aaa11111.json"
+    df_json.write_text('{"signals": []}', encoding="utf-8")
+
+    assert find_existing_json(runs_dir, "fake", "000_003.mp4", "aaa111112222", "FaceForensics++_C23/Deepfakes/000_003.mp4") == df_json
+    assert find_existing_json(runs_dir, "fake", "000_003.mp4", "bbb999998888", "FaceForensics++_C23/FaceSwap/000_003.mp4") is None

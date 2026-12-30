@@ -84,15 +84,26 @@ def infer_bucket_name(validation_csv: Path, row_label: str = "") -> str:
     return sanitize_stem(cleaned, max_len=24) or "batch"
 
 
+def build_clip_base(filename: str, relative_path: str = "") -> str:
+    """Return collision-free base name: top-level keeps stem; subfolder clips prefix parent generator."""
+    rel = Path(relative_path.replace("\\", "/")) if relative_path else Path(filename)
+    parent = rel.parent.name.strip()
+    stem = Path(filename).stem
+    if parent and parent not in {".", ""}:
+        return sanitize_stem(f"{parent}_{stem}", max_len=64)
+    return sanitize_stem(stem, max_len=48)
+
+
 def default_output_path(
     outputs_dir: Path,
     bucket: str,
     filename: str,
     sha256: str = "",
     timestamp: str | None = None,
+    relative_path: str = "",
 ) -> Path:
     """Output path matching `modal_infer_<bucket>_<base>_*.json` inside outputs/runs/."""
-    base = sanitize_stem(filename)
+    base = build_clip_base(filename, relative_path=relative_path)
     suffix = timestamp or datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
     if sha256:
         suffix = f"{suffix}_{sha256[:8]}"
@@ -115,18 +126,28 @@ def find_existing_json(
     bucket: str,
     filename: str,
     sha256: str = "",
+    relative_path: str = "",
 ) -> Path | None:
-    """Return existing non-empty JSON matching `modal_infer_<bucket>_<base>_*.json`."""
+    """Return existing non-empty JSON matching `modal_infer_<bucket>_<base>_*.json` (subfolder-safe)."""
     if not outputs_dir.is_dir():
         return None
 
-    raw_base = Path(filename).stem
-    safe_base = sanitize_stem(filename)
-    patterns: list[str] = [f"modal_infer_{bucket}_{raw_base}_*.json"]
-    if safe_base != raw_base:
-        patterns.append(f"modal_infer_{bucket}_{safe_base}_*.json")
-    if sha256 and len(sha256) >= 12:
-        patterns.append(f"modal_infer_{bucket}_*{sha256[:12]}*.json")
+    rel = Path(relative_path.replace("\\", "/")) if relative_path else Path(filename)
+    has_subfolder = bool(rel.parent.name.strip() and rel.parent.name.strip() != ".")
+
+    patterns: list[str] = []
+    if has_subfolder:
+        sub_base = build_clip_base(filename, relative_path=relative_path)
+        patterns.append(f"modal_infer_{bucket}_{sub_base}_*.json")
+    else:
+        raw_base = Path(filename).stem
+        safe_base = sanitize_stem(filename)
+        patterns.append(f"modal_infer_{bucket}_{raw_base}_*.json")
+        if safe_base != raw_base:
+            patterns.append(f"modal_infer_{bucket}_{safe_base}_*.json")
+
+    if sha256 and len(sha256) >= 8:
+        patterns.append(f"modal_infer_{bucket}_*{sha256[:8]}*.json")
 
     for pattern in patterns:
         for candidate in sorted(outputs_dir.glob(pattern)):
@@ -265,12 +286,16 @@ def run_modal_batch(
             label = row.get("label", "unknown")
             idx = row.get("index", "")
 
-            existing = None if overwrite else find_existing_json(outputs_dir, bucket, filename, sha256)
+            existing = (
+                None
+                if overwrite
+                else find_existing_json(outputs_dir, bucket, filename, sha256, relative_path=rel_path)
+            )
             if existing is not None:
                 skipped += 1
                 payload = json.loads(existing.read_text(encoding="utf-8"))
                 vf, au, ls = _extract_signal_scores(payload)
-                print(f"[SKIP] [{bucket}] {filename} -> already exists: {existing.name} (face={vf}, audio={au})")
+                print(f"[SKIP] [{bucket}] {rel_path or filename} -> already exists: {existing.name} (face={vf}, audio={au})")
                 log_rows.append(
                     {
                         "bucket": bucket,
@@ -294,7 +319,9 @@ def run_modal_batch(
                 "fake_45" if bucket == "fake" else "real_50" if bucket == "real" else bucket
             )
             clip_path = resolve_clip_path(row, fallback_dir)
-            target_json = default_output_path(outputs_dir, bucket, filename, sha256=sha256)
+            target_json = default_output_path(
+                outputs_dir, bucket, filename, sha256=sha256, relative_path=rel_path
+            )
 
             if dry_run:
                 dry_run_pending += 1
