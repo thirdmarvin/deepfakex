@@ -105,7 +105,11 @@ def test_ftcn_no_face_safeguard_and_explicit_cuda_label(
         "_extract_rgb_frames",
         lambda *_args, **_kwargs: [np.zeros((360, 640, 3), dtype=np.uint8) for _ in range(4)],
     )
-    monkeypatch.setattr(adapters_mod, "_crop_faces_from_frames", lambda *_args, **_kwargs: [])
+    monkeypatch.setattr(
+        adapters_mod,
+        "_extract_aligned_ftcn_clips",
+        lambda *_args, **_kwargs: ([], 0, "none"),
+    )
 
     signal, frames = adapter.infer(clip, media)
     assert frames is None
@@ -404,6 +408,68 @@ def test_ftcn_state_dict_loads_into_model_network_and_rejects_mismatch() -> None
     bad_ckpt = {"wrong.prefix.weight": np.ones((3, 3), dtype=np.float32)}
     with pytest.raises(RuntimeError, match="FTCN checkpoint key mismatch"):
         adapters_mod.load_ftcn_state_dict_into_model(wrapper3, bad_ckpt, min_match_ratio=0.90)
+
+
+def test_native_fps_extraction_preserves_consecutive_frames(tmp_path: Path) -> None:
+    """Verify fps=None decodes native consecutive frames (not 8 fps subsampled)."""
+    import shutil
+
+    clip = tmp_path / "native_30fps.mp4"
+    ffmpeg_bin = shutil.which("ffmpeg")
+    assert ffmpeg_bin is not None
+    subprocess.run(
+        [
+            ffmpeg_bin,
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc=size=320x240:rate=30:duration=1.2",
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+            str(clip),
+        ],
+        check=True,
+        capture_output=True,
+    )
+    frames = adapters_mod._extract_rgb_frames(clip, ffmpeg_bin, fps=None, max_frames=40, canvas_size=128)
+    assert len(frames) >= 32
+    assert frames[0].shape == (128, 128, 3)
+
+
+def test_estimate_nonreflective_similarity_2x3_and_clip_locked_windows() -> None:
+    """Verify exact 4-DOF similarity recovery and multi-clip contiguous windowing."""
+    tgt = adapters_mod.FTCN_STD_POINTS_256 * (224.0 / 256.0)
+    # Apply known rotation (15 deg), scale (0.8), and translation (+40, +25) to construct synthetic src_pts
+    theta = np.deg2rad(15.0)
+    scale = 1.25
+    c, s = scale * np.cos(theta), scale * np.sin(theta)
+    tx, ty = 40.0, 25.0
+    true_m = np.array([[c, s, tx], [-s, c, ty]], dtype=np.float64)
+    src_h = np.hstack([tgt.astype(np.float64), np.ones((5, 1), dtype=np.float64)])
+    warped = (src_h @ true_m.T).astype(np.float32)
+
+    # Recover transform from `tgt` -> `warped`
+    est = adapters_mod.estimate_nonreflective_similarity_2x3(tgt, warped)
+    assert np.allclose(est, true_m, atol=1e-3)
+
+    # Multi-clip windowing: 96 consecutive frames -> 3 evenly spaced 32-frame clips
+    windows_96 = adapters_mod._select_contiguous_clip_indices(list(range(96)), clip_len=32, max_clips=3)
+    assert len(windows_96) == 3
+    assert all(len(w) == 32 for w in windows_96)
+    assert windows_96[0][0] == 0
+    assert windows_96[-1][-1] == 95
+    # Verify consecutive frame steps inside each clip (step == 1)
+    assert all(w[i + 1] - w[i] == 1 for w in windows_96 for i in range(31))
+
+    # Short track (<32 frames) -> smooth reflective padding to exact 32 frames
+    windows_short = adapters_mod._select_contiguous_clip_indices(list(range(10)), clip_len=32, max_clips=3)
+    assert len(windows_short) == 1
+    assert len(windows_short[0]) == 32
+    assert all(abs(windows_short[0][i + 1] - windows_short[0][i]) <= 1 for i in range(31))
+
 
 
 

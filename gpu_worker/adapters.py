@@ -155,19 +155,72 @@ def _get_device() -> str:
     return "cpu"
 
 
+# Exact 5-point reference template from truemediaorg/ml-models/FTCN/test_tools/warp_for_xray.py
+# (std_points_256 = (std_points_317 + 30) - [30, 60]):
+# [viewer-left eye, viewer-right eye, nose tip, viewer-left mouth, viewer-right mouth]
+FTCN_STD_POINTS_256 = np.array(
+    [
+        [85.82991, 85.7792],
+        [169.0532, 84.3381],
+        [127.574, 137.0006],
+        [90.6964, 174.7014],
+        [167.3069, 173.3733],
+    ],
+    dtype=np.float32,
+)
+
+
+def estimate_nonreflective_similarity_2x3(
+    src_pts: np.ndarray,
+    dst_pts: np.ndarray,
+) -> np.ndarray:
+    """Solve 4-DOF non-reflective similarity transform (2x3 for cv2.warpAffine) via least squares.
+
+    Matches `findNonreflectiveSimilarity` in `truemediaorg/ml-models/FTCN/test_tools/warp_for_xray.py`:
+        u =  sc * x + ss * y + tx
+        v = -ss * x + sc * y + ty
+    """
+    src = np.asarray(src_pts, dtype=np.float64).reshape(-1, 2)
+    dst = np.asarray(dst_pts, dtype=np.float64).reshape(-1, 2)
+    if src.shape[0] < 2 or src.shape != dst.shape:
+        raise ValueError(f"Need >=2 matching 2D points, got src={src.shape}, dst={dst.shape}")
+
+    x = src[:, 0:1]
+    y = src[:, 1:2]
+    ones = np.ones_like(x)
+    zeros = np.zeros_like(x)
+
+    # Row-stacked linear system matching warp_for_xray.py
+    X = np.vstack(
+        [
+            np.hstack([x, y, ones, zeros]),
+            np.hstack([y, -x, zeros, ones]),
+        ]
+    )
+    U = np.vstack([dst[:, 0:1], dst[:, 1:2]])
+    params, _, _, _ = np.linalg.lstsq(X, U, rcond=None)
+    sc, ss, tx, ty = [float(v) for v in params.reshape(-1)]
+    return np.array([[sc, ss, tx], [-ss, sc, ty]], dtype=np.float32)
+
+
 def _extract_rgb_frames(
     file_path: Path,
     ffmpeg_bin: str,
-    fps: float = 8.0,
-    max_frames: int = 96,
+    fps: float | None = None,
+    max_frames: int = 128,
     canvas_size: int = 640,
 ) -> list[np.ndarray]:
-    """Decode sampled RGB frames via ffmpeg, preserving portrait/landscape aspect ratio."""
-    vf = (
-        f"fps={fps},"
-        f"scale={canvas_size}:{canvas_size}:force_original_aspect_ratio=decrease,"
-        f"pad={canvas_size}:{canvas_size}:(ow-iw)/2:(oh-ih)/2:black"
+    """Decode consecutive native-FPS (when fps=None) or sampled RGB frames via ffmpeg."""
+    vf_parts: list[str] = []
+    if fps is not None and fps > 0:
+        vf_parts.append(f"fps={fps}")
+    vf_parts.extend(
+        [
+            f"scale={canvas_size}:{canvas_size}:force_original_aspect_ratio=decrease",
+            f"pad={canvas_size}:{canvas_size}:(ow-iw)/2:(oh-ih)/2:black",
+        ]
     )
+    vf = ",".join(vf_parts)
     cmd = [
         ffmpeg_bin,
         "-hide_banner",
@@ -198,16 +251,25 @@ def _extract_rgb_frames(
     return [arr[i] for i in range(n_frames)]
 
 
-def _detect_faces_single_pass(
+def _normalize_yunet_landmarks5(det: np.ndarray) -> np.ndarray | None:
+    """Extract 5 facial landmarks ordered [left_eye, right_eye, nose, left_mouth, right_mouth]."""
+    if len(det) < 14:
+        return None
+    pts = np.asarray(det[4:14], dtype=np.float32).reshape(5, 2).copy()
+    # Ensure viewer-left eye has smaller x than viewer-right eye, and same for mouth corners
+    if pts[0, 0] > pts[1, 0]:
+        pts[[0, 1]] = pts[[1, 0]]
+    if pts[3, 0] > pts[4, 0]:
+        pts[[3, 4]] = pts[[4, 3]]
+    return pts
+
+
+def _detect_face_tracks_single_pass(
     frames: list[np.ndarray],
     cv2: Any,
     yunet_path: Path | None,
-    target_size: int,
-    margin_ratio: float,
-) -> list[np.ndarray]:
-    """Run YuNet (preferred) or OpenCV Haar cascades on a list of RGB frames."""
-    crops: list[np.ndarray] = []
-
+) -> tuple[list[dict[str, Any] | None], str]:
+    """Detect primary face box + optional 5 landmarks per frame using YuNet (preferred) or Haar."""
     if yunet_path and yunet_path.is_file() and hasattr(cv2, "FaceDetectorYN"):
         h0, w0, _ = frames[0].shape
         detector = cv2.FaceDetectorYN.create(
@@ -218,27 +280,30 @@ def _detect_faces_single_pass(
             nms_threshold=0.3,
             top_k=5,
         )
+        tracks: list[dict[str, Any] | None] = []
+        detected = 0
         for frame in frames:
             h, w, _ = frame.shape
             detector.setInputSize((w, h))
             bgr = cv2.cvtColor(frame, cv2.COLOR_RGB2BGR)
             _, dets = detector.detect(bgr)
             if dets is None or len(dets) == 0:
+                tracks.append(None)
                 continue
-            # Pick highest-confidence / largest face box: [x, y, w, h, ..., score]
             best = max(dets, key=lambda d: float(d[2] * d[3]) * float(d[-1]))
-            x, y, fw, fh = int(best[0]), int(best[1]), int(best[2]), int(best[3])
-            pad_x = int(fw * margin_ratio)
-            pad_y = int(fh * margin_ratio)
-            x1 = max(0, x - pad_x)
-            y1 = max(0, y - pad_y)
-            x2 = min(w, x + fw + pad_x)
-            y2 = min(h, y + fh + pad_y)
-            if x2 - x1 < 16 or y2 - y1 < 16:
+            x, y, fw, fh = float(best[0]), float(best[1]), float(best[2]), float(best[3])
+            if fw < 16 or fh < 16:
+                tracks.append(None)
                 continue
-            crops.append(cv2.resize(frame[y1:y2, x1:x2], (target_size, target_size)))
-        if crops:
-            return crops
+            tracks.append(
+                {
+                    "box": np.array([x, y, x + fw, y + fh], dtype=np.float32),
+                    "landmarks5": _normalize_yunet_landmarks5(best),
+                }
+            )
+            detected += 1
+        if detected > 0:
+            return tracks, "yunet_clip_locked_5pt"
 
     cascade_dir = Path(cv2.data.haarcascades)
     detectors = [
@@ -251,8 +316,10 @@ def _detect_faces_single_pass(
         if (cascade_dir / name).is_file()
     ]
     if not detectors:
-        return []
+        return [None] * len(frames), "none"
 
+    tracks = []
+    detected = 0
     for frame in frames:
         gray = cv2.equalizeHist(cv2.cvtColor(frame, cv2.COLOR_RGB2GRAY))
         faces: Any = ()
@@ -266,19 +333,155 @@ def _detect_faces_single_pass(
             if len(faces) > 0:
                 break
         if len(faces) == 0:
+            tracks.append(None)
             continue
         x, y, fw, fh = max(faces, key=lambda b: b[2] * b[3])
-        h, w, _ = frame.shape
-        pad_x = int(fw * margin_ratio)
-        pad_y = int(fh * margin_ratio)
-        x1 = max(0, x - pad_x)
-        y1 = max(0, y - pad_y)
-        x2 = min(w, x + fw + pad_x)
-        y2 = min(h, y + fh + pad_y)
-        if x2 - x1 < 16 or y2 - y1 < 16:
+        if fw < 16 or fh < 16:
+            tracks.append(None)
             continue
-        crops.append(cv2.resize(frame[y1:y2, x1:x2], (target_size, target_size)))
-    return crops
+        tracks.append(
+            {
+                "box": np.array([float(x), float(y), float(x + fw), float(y + fh)], dtype=np.float32),
+                "landmarks5": None,
+            }
+        )
+        detected += 1
+    return tracks, ("haar_clip_locked_box" if detected > 0 else "none")
+
+
+def _select_contiguous_clip_indices(
+    valid_indices: list[int],
+    clip_len: int = 32,
+    max_clips: int = 3,
+) -> list[list[int]]:
+    """Build up to `max_clips` evenly spaced contiguous 32-frame windows (with smooth reflective padding)."""
+    if not valid_indices:
+        return []
+    start_idx = valid_indices[0]
+    end_idx = valid_indices[-1]
+    span = list(range(start_idx, end_idx + 1))
+
+    if len(span) < clip_len:
+        # Smooth reflective ping-pong padding (mirrors FTCN custommodel.py instead of jerky frame duplication)
+        if len(span) == 1:
+            return [[span[0]] * clip_len]
+        reflected = span + span[-2:0:-1]
+        padded: list[int] = []
+        while len(padded) < clip_len:
+            padded.extend(reflected)
+        return [padded[:clip_len]]
+
+    max_start = len(span) - clip_len
+    if max_clips <= 1 or max_start == 0:
+        starts = [0]
+    else:
+        n_windows = min(max_clips, max_start + 1)
+        starts = sorted({int(round(s)) for s in np.linspace(0, max_start, n_windows)})
+
+    return [span[s : s + clip_len] for s in starts]
+
+
+def _align_single_clip_locked(
+    frames: list[np.ndarray],
+    tracks: list[dict[str, Any] | None],
+    indices: list[int],
+    cv2: Any,
+    target_size: int = 224,
+) -> np.ndarray:
+    """Apply ONE shared clip-locked similarity transform (or fixed union box) to all frames in a clip."""
+    lm5_list = [
+        tracks[i]["landmarks5"]
+        for i in indices
+        if tracks[i] is not None and tracks[i].get("landmarks5") is not None
+    ]
+    if lm5_list:
+        tgt_pts = FTCN_STD_POINTS_256 * (target_size / 256.0)
+        src_all = np.concatenate(lm5_list, axis=0)
+        dst_all = np.tile(tgt_pts, (len(lm5_list), 1))
+        tfm = estimate_nonreflective_similarity_2x3(src_all, dst_all)
+        aligned = [
+            cv2.warpAffine(
+                frames[i],
+                tfm,
+                (target_size, target_size),
+                flags=cv2.INTER_LINEAR,
+                borderMode=cv2.BORDER_CONSTANT,
+                borderValue=(0, 0, 0),
+            )
+            for i in indices
+        ]
+        return np.stack(aligned, axis=0)
+
+    # Fixed clip-locked union box fallback (scale=0.5 matching FTCN get_crop_box)
+    boxes = np.stack([tracks[i]["box"] for i in indices if tracks[i] is not None], axis=0)
+    h, w, _ = frames[indices[0]].shape
+    x1_min = float(boxes[:, 0].min())
+    y1_min = float(boxes[:, 1].min())
+    x2_max = float(boxes[:, 2].max())
+    y2_max = float(boxes[:, 3].max())
+    bw = x2_max - x1_min
+    bh = y2_max - y1_min
+    side = max(bw, bh) * 1.5  # scale=0.5 padding around union face box
+    cx = 0.5 * (x1_min + x2_max)
+    cy = 0.5 * (y1_min + y2_max)
+    rx1 = max(0, int(round(cx - side / 2.0)))
+    ry1 = max(0, int(round(cy - side / 2.0)))
+    rx2 = min(w, int(round(cx + side / 2.0)))
+    ry2 = min(h, int(round(cy + side / 2.0)))
+    aligned = [
+        cv2.resize(frames[i][ry1:ry2, rx1:rx2], (target_size, target_size), interpolation=cv2.INTER_LINEAR)
+        for i in indices
+    ]
+    return np.stack(aligned, axis=0)
+
+
+def _extract_aligned_ftcn_clips(
+    frames: list[np.ndarray],
+    clip_len: int = 32,
+    max_clips: int = 3,
+    target_size: int = 224,
+) -> tuple[list[np.ndarray], int, str]:
+    """Build temporally stabilized, clip-locked 32-frame face clips for FTCN+TT.
+
+    Returns (clips_list, faces_detected_count, alignment_mode).
+    """
+    if not frames:
+        return [], 0, "none"
+
+    try:
+        import cv2  # type: ignore[import-not-found]
+    except ImportError:
+        return [], 0, "none"
+
+    yunet_env = os.environ.get("YUNET_MODEL_PATH", "").strip()
+    yunet_path = Path(yunet_env).expanduser() if yunet_env else None
+
+    active_frames = frames
+    tracks, mode = _detect_face_tracks_single_pass(active_frames, cv2, yunet_path)
+    valid_indices = [i for i, t in enumerate(tracks) if t is not None]
+
+    # Rotation fallback for sideways mobile clips with stripped rotation metadata
+    if not valid_indices:
+        probe = frames[:: max(1, len(frames) // 8)][:8]
+        for rot_code in (cv2.ROTATE_90_CLOCKWISE, cv2.ROTATE_90_COUNTERCLOCKWISE):
+            rot_probe = [cv2.rotate(f, rot_code) for f in probe]
+            probe_tracks, _ = _detect_face_tracks_single_pass(rot_probe, cv2, yunet_path)
+            if any(t is not None for t in probe_tracks):
+                active_frames = [cv2.rotate(f, rot_code) for f in frames]
+                tracks, mode = _detect_face_tracks_single_pass(active_frames, cv2, yunet_path)
+                valid_indices = [i for i, t in enumerate(tracks) if t is not None]
+                break
+
+    if not valid_indices:
+        return [], 0, "none"
+
+    windows = _select_contiguous_clip_indices(valid_indices, clip_len=clip_len, max_clips=max_clips)
+    clips: list[np.ndarray] = []
+    for indices in windows:
+        if any(tracks[i] is not None for i in indices):
+            clips.append(_align_single_clip_locked(active_frames, tracks, indices, cv2, target_size=target_size))
+
+    return clips, len(valid_indices), mode
 
 
 def _crop_faces_from_frames(
@@ -286,31 +489,11 @@ def _crop_faces_from_frames(
     target_size: int = 224,
     margin_ratio: float = 0.2,
 ) -> list[np.ndarray]:
-    """Detect and crop primary face per frame using YuNet (preferred) or Haar, with rotation fallback."""
-    if not frames:
+    """Legacy per-frame face crop helper retained for backward compatibility."""
+    clips, _, _ = _extract_aligned_ftcn_clips(frames, clip_len=min(32, max(1, len(frames))), max_clips=1, target_size=target_size)
+    if not clips:
         return []
-
-    try:
-        import cv2  # type: ignore[import-not-found]
-    except ImportError:
-        return []
-
-    yunet_env = os.environ.get("YUNET_MODEL_PATH", "").strip()
-    yunet_path = Path(yunet_env).expanduser() if yunet_env else None
-
-    crops = _detect_faces_single_pass(frames, cv2, yunet_path, target_size, margin_ratio)
-    if crops:
-        return crops
-
-    # Fallback for sideways mobile clips where WhatsApp stripped rotation metadata
-    probe = frames[:: max(1, len(frames) // 8)][:8]
-    for rot_code in (cv2.ROTATE_90_CLOCKWISE, cv2.ROTATE_90_COUNTERCLOCKWISE):
-        rot_probe = [cv2.rotate(f, rot_code) for f in probe]
-        if _detect_faces_single_pass(rot_probe, cv2, yunet_path, target_size, margin_ratio):
-            rot_all = [cv2.rotate(f, rot_code) for f in frames]
-            return _detect_faces_single_pass(rot_all, cv2, yunet_path, target_size, margin_ratio)
-
-    return []
+    return [clips[0][i] for i in range(clips[0].shape[0])]
 
 
 def preprocess_aasist_audio(
@@ -691,11 +874,23 @@ class FTCNAdapter:
                 None,
             )
 
-        rgb_frames = _extract_rgb_frames(file_path, resolved_ffmpeg)
-        face_crops = _crop_faces_from_frames(rgb_frames, target_size=224)
+        clip_len = 32
+        rgb_frames = _extract_rgb_frames(
+            file_path,
+            resolved_ffmpeg,
+            fps=None,
+            max_frames=128,
+            canvas_size=640,
+        )
+        aligned_clips, faces_detected, alignment_mode = _extract_aligned_ftcn_clips(
+            rgb_frames,
+            clip_len=clip_len,
+            max_clips=3,
+            target_size=224,
+        )
 
         # Safeguard: if no face is detected, never emit a bogus 0.5/real/fake score
-        if not face_crops:
+        if not aligned_clips or faces_detected == 0:
             return (
                 DetectorSignal(
                     name="video_face",
@@ -706,6 +901,7 @@ class FTCNAdapter:
                     metrics={
                         "sampled_frames": len(rgb_frames),
                         "faces_detected": 0,
+                        "alignment_mode": alignment_mode,
                         "weights_loaded_keys": self._weights_loaded_keys,
                         "weights_total_keys": self._weights_total_keys,
                     },
@@ -714,27 +910,24 @@ class FTCNAdapter:
                 None,
             )
 
-        clip_len = 32
-        if len(face_crops) < clip_len:
-            idxs = np.linspace(0, len(face_crops) - 1, clip_len).astype(int)
-            clip_frames = [face_crops[i] for i in idxs]
-        else:
-            clip_frames = face_crops[:clip_len]
-
-        # Build (B=1, C=3, T=32, H=224, W=224) normalized tensor
-        clip_np = np.stack(clip_frames, axis=0).astype(np.float32) / 255.0
         mean = np.array([0.485, 0.456, 0.406], dtype=np.float32)
         std = np.array([0.229, 0.224, 0.225], dtype=np.float32)
-        clip_np = (clip_np - mean) / std
-        tensor = torch.from_numpy(clip_np).permute(3, 0, 1, 2).unsqueeze(0).to(self.device)
-
+        clip_probs: list[float] = []
         with torch.inference_mode():
-            out = model(tensor)
-            logits = out["final_output"] if isinstance(out, dict) else out
-            if logits.ndim > 1 and logits.shape[-1] == 2:
-                fake_prob = float(torch.softmax(logits, dim=-1)[0, 1].item())
-            else:
-                fake_prob = float(torch.sigmoid(logits.reshape(-1)[0]).item())
+            for clip_arr in aligned_clips:
+                # Build (B=1, C=3, T=32, H=224, W=224) normalized RGB tensor
+                clip_np = clip_arr.astype(np.float32) / 255.0
+                clip_np = (clip_np - mean) / std
+                tensor = torch.from_numpy(clip_np).permute(3, 0, 1, 2).unsqueeze(0).to(self.device)
+                out = model(tensor)
+                logits = out["final_output"] if isinstance(out, dict) else out
+                if logits.ndim > 1 and logits.shape[-1] == 2:
+                    prob = float(torch.softmax(logits, dim=-1)[0, 1].item())
+                else:
+                    prob = float(torch.sigmoid(logits.reshape(-1)[0]).item())
+                clip_probs.append(max(0.0, min(1.0, prob)))
+
+        fake_prob = float(np.mean(clip_probs))
 
         gray_for_lipsync = np.stack(
             [np.mean(f.astype(np.float32) / 255.0, axis=-1) for f in rgb_frames[:40]],
@@ -749,13 +942,16 @@ class FTCNAdapter:
                 confidence=0.85,
                 metrics={
                     "sampled_frames": len(rgb_frames),
-                    "faces_detected": len(face_crops),
+                    "faces_detected": faces_detected,
                     "clip_frames": clip_len,
+                    "clips_evaluated": len(clip_probs),
+                    "clip_probs": [round(p, 4) for p in clip_probs],
+                    "alignment_mode": alignment_mode,
                     "weights_loaded_keys": self._weights_loaded_keys,
                     "weights_total_keys": self._weights_total_keys,
                     "checkpoint": str(self.checkpoint_path.name) if self.checkpoint_path else None,
                 },
-                notes="FTCN+TT PyTorch temporal face-forgery inference completed.",
+                notes="FTCN+TT PyTorch temporal face-forgery inference completed (native FPS, clip-locked alignment).",
             ),
             gray_for_lipsync,
         )
