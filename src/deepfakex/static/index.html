@@ -529,6 +529,7 @@
             <div class="readout-row"><span class="readout-key">FACE DETECTOR</span><span id="roFace" class="readout-val">--</span></div>
             <div class="readout-row"><span class="readout-key">AUDIO ENSEMBLE</span><span id="roAudio" class="readout-val">--</span></div>
             <div class="readout-row"><span class="readout-key">LIP-SYNC COHERENCE</span><span id="roLip" class="readout-val">--</span></div>
+            <div class="readout-row"><span class="readout-key">LINEAR FUSED</span><span id="roFused" class="readout-val">--</span></div>
             <div class="readout-row"><span class="readout-key">C2PA PROVENANCE</span><span id="roProvenance" class="readout-val">--</span></div>
             <div class="readout-row"><span class="readout-key">MODEL INTEGRITY</span><span id="roIntegrity" class="readout-val">--</span></div>
           </div>
@@ -543,7 +544,7 @@
           </div>
 
           <div class="badges-row">
-            <span class="badge-tag" id="calibrationBadge">CALIBRATION_PRELIMINARY_PRE_PHASE4</span>
+            <span class="badge-tag" id="calibrationBadge">CALIBRATION_LOCKED_PHASE4_SDFVD_055</span>
             <span class="badge-tag" id="overlayBadge">CLIENT_PREVIEW_UNVERIFIED</span>
           </div>
         </div>
@@ -580,7 +581,7 @@
 
   <script>
     const REPORT_SCHEMA_VERSION = "deepfakex_forensic_report.v1";
-    const CALIBRATION_STATUS_FLAG = "CALIBRATION_PRELIMINARY_PRE_PHASE4";
+    const CALIBRATION_STATUS_FLAG = "CALIBRATION_LOCKED_PHASE4_SDFVD_055";
 
     const dropzone = document.getElementById("dropzone");
     const fileInput = document.getElementById("fileInput");
@@ -623,6 +624,7 @@
     const roFace = document.getElementById("roFace");
     const roAudio = document.getElementById("roAudio");
     const roLip = document.getElementById("roLip");
+    const roFused = document.getElementById("roFused");
     const roProvenance = document.getElementById("roProvenance");
     const roIntegrity = document.getElementById("roIntegrity");
 
@@ -865,6 +867,7 @@
       roFace.textContent = "--";
       roAudio.textContent = "--";
       roLip.textContent = "--";
+      roFused.textContent = "--";
       roProvenance.textContent = "--";
       roIntegrity.textContent = "--";
 
@@ -1386,6 +1389,11 @@
         roFace.textContent = `P=${vf.fake_probability ?? "n/a"} | ${vf.backend || "n/a"} (Weights: ${vfm.weights_loaded_keys ?? "n/a"}/${vfm.weights_total_keys ?? "n/a"})`;
         roAudio.textContent = `P=${au.fake_probability ?? "n/a"}${w2vTxt} | ${au.backend || "n/a"}`;
         roLip.textContent = `${ls.status || "n/a"} // ${ls.fake_probability ?? "n/a"}`;
+        const fusedVal = report.verdict.fused_fake_probability;
+        const fusedBase = `P=${fusedVal ?? "n/a"} (cutoff=${report.operating_cutoff})`;
+        roFused.textContent = report.escalation_reason
+          ? `${fusedBase} | OVERRIDE: ${report.escalation_reason}`
+          : fusedBase;
 
         const prov = data.provenance || {};
         if (prov.c2pa_present) {

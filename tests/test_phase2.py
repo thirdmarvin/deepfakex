@@ -321,7 +321,7 @@ def test_degraded_face_detection_triggers_inconclusive_quality_floor() -> None:
     assert verdict.label == "inconclusive"
     assert verdict.band == "inconclusive"
     assert verdict.calibration.quality_floor_code == "INCONCLUSIVE_QUALITY_FLOOR"
-    assert verdict.calibration.calibration_status == "CALIBRATION_PRELIMINARY_PRE_PHASE4"
+    assert verdict.calibration.calibration_status == "CALIBRATION_LOCKED_PHASE4_SDFVD_055"
     assert "INCONCLUSIVE_QUALITY_FLOOR" in verdict.rationale
 
 

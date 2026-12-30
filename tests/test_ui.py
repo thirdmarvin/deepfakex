@@ -21,7 +21,7 @@ def test_root_serves_standalone_html_ui() -> None:
     assert "Export Forensic Report (JSON)" in html
     assert "Print Scorecard" in html
     assert "deepfakex_forensic_report.v1" in html
-    assert "CALIBRATION_PRELIMINARY_PRE_PHASE4" in html
+    assert "CALIBRATION_LOCKED_PHASE4_SDFVD_055" in html
     assert "SERVER_VERIFIED" in html
     assert "CLIENT_PREVIEW_UNVERIFIED" in html
     assert "INCONCLUSIVE_QUALITY_FLOOR" in html
@@ -33,6 +33,8 @@ def test_root_serves_standalone_html_ui() -> None:
     assert "C2PA AI-GENERATOR PROVENANCE" in html
     assert "MODALITY CONFLICT" in html
     assert "modality_conflict" in html
+    assert "LINEAR FUSED" in html
+    assert "roFused" in html
     # Video player auto-play on Check Media, unmuted default, fallback Unmute Audio, audio badge, and reset sync
     assert '<video id="previewVideo" playsinline webkit-playsinline controlslist="nodownload">' in html
     assert '<video id="previewVideo" playsinline muted' not in html

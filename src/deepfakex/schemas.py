@@ -84,7 +84,7 @@ class CalibrationSummary(BaseModel):
     effective_quality_factor: float = Field(default=1.0, ge=0.0, le=1.0)
     compression_degraded: bool = False
     weights_used: dict[str, float] = Field(default_factory=dict)
-    calibration_status: str = "CALIBRATION_PRELIMINARY_PRE_PHASE4"
+    calibration_status: str = "CALIBRATION_LOCKED_PHASE4_SDFVD_055"
     quality_floor_code: str | None = None
     modality_conflict: bool = False
     escalation_reason: str | None = None
