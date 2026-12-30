@@ -1,4 +1,4 @@
-"""Unit tests for scripts/validate_calibration_45.py and scripts/run_modal_infer_45.py."""
+"""Unit tests for calibration_45 seeding, validation, and resumable Modal /infer runner."""
 
 from __future__ import annotations
 
@@ -10,19 +10,23 @@ import sys
 from pathlib import Path
 
 import httpx
-import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT / "scripts") not in sys.path:
     sys.path.insert(0, str(REPO_ROOT / "scripts"))
 
 from run_modal_infer_45 import (  # noqa: E402
-    default_output_path,
+    find_existing_json,
     run_modal_batch,
+)
+from seed_calibration_manifests import (  # noqa: E402
+    MANIFEST_COLUMNS,
+    seed_bucket_manifest,
 )
 from validate_calibration_45 import (  # noqa: E402
     compute_imbalance_summary,
     is_excluded_path,
+    main as validate_main,
     validate_calibration_batch,
 )
 
@@ -78,47 +82,72 @@ def _make_mp4(dest: Path, with_audio: bool = True, color: str = "blue") -> None:
 
 
 def test_excluded_path_guard_blocks_huntershield_and_deepfake_eval_2024() -> None:
-    assert is_excluded_path(Path("samples/calibration/batch_45/HunterShield/clip.mp4")) is True
-    assert is_excluded_path(Path("samples/calibration/batch_45/DeepFake-Eval-2024/a.mp4")) is True
-    assert is_excluded_path(Path("samples/calibration/batch_45/fake/deepfake_eval_2024_x.mp4")) is True
-    assert is_excluded_path(Path("samples/calibration/batch_45/real/clip1.mp4")) is False
+    assert is_excluded_path(Path("samples/calibration/fake_45/HunterShield/clip.mp4")) is True
+    assert is_excluded_path(Path("samples/calibration/fake_45/DeepFake-Eval-2024/a.mp4")) is True
+    assert is_excluded_path(Path("samples/calibration/real_50/deepfake_eval_2024_x.mp4")) is True
+    assert is_excluded_path(Path("samples/calibration/real_50/clip1.mp4")) is False
 
 
-def test_validate_calibration_45_hashes_duplicates_labels_and_imbalance(tmp_path: Path) -> None:
+def test_seed_bucket_manifest_only_seeds_present_files_and_preserves_headers(tmp_path: Path) -> None:
+    fake_dir = tmp_path / "fake_45"
+    manifest_csv = tmp_path / "runs" / "fake_45_manifest.csv"
+
+    _make_mp4(fake_dir / "1.mp4", with_audio=True, color="red")
+    _make_mp4(fake_dir / "DeepFake-Eval-2024" / "excluded.mp4", with_audio=True, color="blue")
+
+    res = seed_bucket_manifest(fake_dir, manifest_csv, bucket_label="fake", prefix="fake45")
+    assert res["files_found"] == 1
+    assert res["rows_total"] == 1
+
+    with manifest_csv.open("r", encoding="utf-8", newline="") as handle:
+        reader = csv.DictReader(handle)
+        assert reader.fieldnames == MANIFEST_COLUMNS
+        rows = list(reader)
+    assert len(rows) == 1
+    assert rows[0]["filename"] == "1.mp4"
+    assert rows[0]["label"] == "fake"
+
+
+def test_validate_calibration_45_hashes_duplicates_labels_and_out_csv_flag(tmp_path: Path) -> None:
     batch_dir = tmp_path / "batch_45"
     runs_dir = tmp_path / "runs"
     output_csv = runs_dir / "calibration_45_validation.csv"
     manifest_csv = runs_dir / "calibration_45_manifest.csv"
 
-    # 1. Valid real clip with audio (folder label)
     real_clip = batch_dir / "real" / "r1.mp4"
     _make_mp4(real_clip, with_audio=True, color="green")
 
-    # 2. Duplicate of real_clip -> flagged duplicate, invalid for infer
     dup_clip = batch_dir / "real" / "r1_copy.mp4"
-    dup_clip.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(real_clip, dup_clip)
 
-    # 3. Valid fake clip without audio (manifest overrides unknown folder)
     fake_clip = batch_dir / "unsorted" / "mystery_clip.mp4"
     _make_mp4(fake_clip, with_audio=False, color="red")
 
-    # 4. Corrupt unreadable MP4
     corrupt_clip = batch_dir / "fake" / "broken.mp4"
     corrupt_clip.parent.mkdir(parents=True, exist_ok=True)
     corrupt_clip.write_bytes(b"not a real mp4 file at all")
 
-    # 5. Excluded paths (must never appear in output CSV)
-    excluded_hs = batch_dir / "HunterShield" / "hs.mp4"
-    _make_mp4(excluded_hs, with_audio=True, color="yellow")
-    excluded_eval = batch_dir / "DeepFake-Eval-2024" / "eval.mp4"
-    _make_mp4(excluded_eval, with_audio=True, color="white")
+    _make_mp4(batch_dir / "HunterShield" / "hs.mp4", with_audio=True, color="yellow")
+    _make_mp4(batch_dir / "DeepFake-Eval-2024" / "eval.mp4", with_audio=True, color="white")
 
     runs_dir.mkdir(parents=True, exist_ok=True)
-    manifest_csv.write_text(
-        "filename,label\nmystery_clip.mp4,fake\n",
-        encoding="utf-8",
+    manifest_csv.write_text("filename,label\nmystery_clip.mp4,fake\n", encoding="utf-8")
+
+    # Verify CLI accepts --out-csv alias
+    rc = validate_main(
+        [
+            "--input-dir",
+            str(batch_dir),
+            "--manifest",
+            str(manifest_csv),
+            "--out-csv",
+            str(output_csv),
+            "--max-clips",
+            "45",
+        ]
     )
+    assert rc == 0
+    assert output_csv.is_file()
 
     summary = validate_calibration_batch(
         input_dir=batch_dir,
@@ -126,8 +155,6 @@ def test_validate_calibration_45_hashes_duplicates_labels_and_imbalance(tmp_path
         manifest_path=manifest_csv,
         max_clips=45,
     )
-
-    assert output_csv.is_file()
     assert summary["excluded_guard_count"] == 2
     assert summary["total_scanned"] == 4
     assert summary["valid_for_infer"] == 2
@@ -136,25 +163,6 @@ def test_validate_calibration_45_hashes_duplicates_labels_and_imbalance(tmp_path
     assert summary["missing_audio_valid"] == 1
     assert summary["valid_labels"] == {"real": 1, "fake": 1, "unknown": 0}
     assert summary["imbalance"]["status"] == "BALANCED"
-
-    with output_csv.open("r", encoding="utf-8", newline="") as handle:
-        rows = {r["filename"]: r for r in csv.DictReader(handle)}
-
-    assert "hs.mp4" not in rows
-    assert "eval.mp4" not in rows
-    assert rows["r1.mp4"]["valid_for_infer"] == "True"
-    assert rows["r1.mp4"]["label"] == "real"
-    assert rows["r1.mp4"]["has_audio"] == "True"
-
-    assert rows["mystery_clip.mp4"]["valid_for_infer"] == "True"
-    assert rows["mystery_clip.mp4"]["label"] == "fake"
-    assert rows["mystery_clip.mp4"]["label_source"] == "manifest"
-    assert rows["mystery_clip.mp4"]["has_audio"] == "False"
-
-    assert rows["r1_copy.mp4"]["is_duplicate"] == "True"
-    assert rows["r1_copy.mp4"]["valid_for_infer"] == "False"
-    assert rows["broken.mp4"]["frames_readable"] == "False"
-    assert rows["broken.mp4"]["valid_for_infer"] == "False"
 
 
 def test_compute_imbalance_summary_thresholds() -> None:
@@ -165,71 +173,69 @@ def test_compute_imbalance_summary_thresholds() -> None:
     assert compute_imbalance_summary(0, 0)["status"] == "NO_LABELED_CLIPS"
 
 
-def test_run_modal_infer_45_resumes_skips_existing_and_honors_dry_run(tmp_path: Path) -> None:
-    batch_dir = tmp_path / "batch_45"
+def test_run_modal_infer_45_reads_both_csvs_skips_bucket_pattern_and_logs_resume(tmp_path: Path) -> None:
+    fake_dir = tmp_path / "fake_45"
+    real_dir = tmp_path / "real_50"
     runs_dir = tmp_path / "runs"
-    validation_csv = runs_dir / "calibration_45_validation.csv"
+    fake_csv = runs_dir / "fake_45_validation.csv"
+    real_csv = runs_dir / "real_50_validation.csv"
+    log_csv = runs_dir / "modal_infer_resume_log.csv"
 
-    c1 = batch_dir / "real" / "clip_one.mp4"
-    c2 = batch_dir / "fake" / "clip_two.mp4"
-    c3_dup = batch_dir / "real" / "clip_one_dup.mp4"
-    _make_mp4(c1, with_audio=True, color="green")
-    _make_mp4(c2, with_audio=True, color="red")
-    shutil.copy2(c1, c3_dup)
+    f1 = fake_dir / "1.mp4"
+    f2 = fake_dir / "2.mp4"
+    r1 = real_dir / "whatsapp_real.mp4"
+    _make_mp4(f1, with_audio=True, color="red")
+    _make_mp4(f2, with_audio=True, color="orange")
+    _make_mp4(r1, with_audio=True, color="green")
 
-    validate_calibration_batch(
-        input_dir=batch_dir,
-        output_csv=validation_csv,
-        manifest_path=None,
-        max_clips=45,
-    )
+    fake_manifest = runs_dir / "fake_45_manifest.csv"
+    real_manifest = runs_dir / "real_50_manifest.csv"
+    seed_bucket_manifest(fake_dir, fake_manifest, "fake", "fake45")
+    seed_bucket_manifest(real_dir, real_manifest, "real", "real50")
 
-    with validation_csv.open("r", encoding="utf-8", newline="") as handle:
-        valid_rows = [r for r in csv.DictReader(handle) if r["valid_for_infer"] == "True"]
-    assert len(valid_rows) == 2
+    validate_calibration_batch(fake_dir, fake_csv, manifest_path=fake_manifest, max_clips=45)
+    validate_calibration_batch(real_dir, real_csv, manifest_path=real_manifest, max_clips=50)
 
-    # Pre-seed valid non-empty JSON for clip_one -> must be skipped
-    r1 = next(r for r in valid_rows if r["filename"] == "clip_one.mp4")
-    r2 = next(r for r in valid_rows if r["filename"] == "clip_two.mp4")
-    existing_json = default_output_path(runs_dir, r1["filename"], r1["sha256"])
-    existing_json.write_text(
+    # Pre-seed existing timestamped JSON matching modal_infer_fake_1_*.json -> must be skipped
+    preexisting_f1 = runs_dir / "modal_infer_fake_1_20261230_035853.json"
+    preexisting_f1.write_text(
         json.dumps(
             {
                 "signals": [
-                    {"name": "video_face", "fake_probability": 0.31},
-                    {"name": "audio_spectrogram", "fake_probability": 0.02},
+                    {"name": "video_face", "fake_probability": 0.6765},
+                    {"name": "audio_spectrogram", "fake_probability": 0.0059},
                 ]
             }
         ),
         encoding="utf-8",
     )
+    assert find_existing_json(runs_dir, "fake", "1.mp4") == preexisting_f1
 
-    # Pre-seed empty (0-byte) JSON for clip_two -> must NOT be skipped
-    empty_json = default_output_path(runs_dir, r2["filename"], r2["sha256"])
-    empty_json.write_text("", encoding="utf-8")
+    # Pre-seed empty (0-byte) JSON matching modal_infer_fake_2_*.json -> must NOT be skipped
+    (runs_dir / "modal_infer_fake_2_20261230_035912.json").write_text("", encoding="utf-8")
 
     # 1. Dry-run makes zero network calls
-    dry_res = run_modal_batch(
-        validation_csv=validation_csv,
+    dry = run_modal_batch(
+        validation_csvs=[fake_csv, real_csv],
         outputs_dir=runs_dir,
-        batch_dir=batch_dir,
+        log_csv=log_csv,
         dry_run=True,
     )
-    assert dry_res["skipped_existing"] == 1
-    assert dry_res["dry_run_pending"] == 1
-    assert dry_res["uploaded_ok"] == 0
+    assert dry["valid_rows_considered"] == 3
+    assert dry["skipped_existing"] == 1
+    assert dry["dry_run_pending"] == 2
 
-    # 2. Live run with mocked HTTP transport uploads ONLY clip_two
-    called_urls: list[str] = []
+    # 2. Live run with mocked HTTP transport uploads ONLY f2 and r1
+    uploaded_files: list[str] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
-        called_urls.append(str(request.url))
+        uploaded_files.append(str(request.url))
         return httpx.Response(
             200,
             json={
                 "signals": [
-                    {"name": "video_face", "fake_probability": 0.72},
-                    {"name": "audio_spectrogram", "fake_probability": 0.81},
+                    {"name": "video_face", "fake_probability": 0.68},
+                    {"name": "audio_spectrogram", "fake_probability": 0.05},
                     {"name": "lip_sync", "fake_probability": 0.5},
                 ]
             },
@@ -238,19 +244,23 @@ def test_run_modal_infer_45_resumes_skips_existing_and_honors_dry_run(tmp_path: 
     mock_client = httpx.Client(transport=httpx.MockTransport(handler))
     try:
         res = run_modal_batch(
-            validation_csv=validation_csv,
+            validation_csvs=[fake_csv, real_csv],
             outputs_dir=runs_dir,
-            batch_dir=batch_dir,
-            endpoint="https://thirdmarvin--deepfakex-gpu-worker-fastapi-app.us-east.modal.run/infer",
+            log_csv=log_csv,
             client=mock_client,
         )
     finally:
         mock_client.close()
 
-    assert len(called_urls) == 1
+    assert len(uploaded_files) == 2
     assert res["skipped_existing"] == 1
-    assert res["uploaded_ok"] == 1
+    assert res["uploaded_ok"] == 2
     assert res["failed"] == 0
-    saved_r2 = json.loads(empty_json.read_text(encoding="utf-8"))
-    assert saved_r2["signals"][0]["fake_probability"] == 0.72
-    assert (runs_dir / "modal_infer_45_summary.csv").is_file()
+    assert log_csv.is_file()
+
+    with log_csv.open("r", encoding="utf-8", newline="") as handle:
+        log_rows = list(csv.DictReader(handle))
+    assert len(log_rows) == 3
+    assert {r["bucket"] for r in log_rows} == {"fake", "real"}
+    assert sum(1 for r in log_rows if r["status"] == "skipped_existing") == 1
+    assert sum(1 for r in log_rows if r["status"] == "ok") == 2

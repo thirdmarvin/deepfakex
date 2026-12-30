@@ -451,7 +451,9 @@ def main(argv: list[str] | None = None) -> int:
         default=REPO_ROOT / "outputs" / "runs" / "calibration_45_manifest.csv",
     )
     parser.add_argument(
+        "--out-csv",
         "--output-csv",
+        dest="output_csv",
         type=Path,
         default=REPO_ROOT / "outputs" / "runs" / "calibration_45_validation.csv",
     )

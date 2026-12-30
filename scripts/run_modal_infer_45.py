@@ -1,18 +1,21 @@
 #!/usr/bin/env python3
-"""Resumable Modal GPU /infer batch runner for validated calibration_45 clips.
+"""Resumable Modal GPU /infer batch runner for fake_45 and real_50 validation CSVs.
 
-Reads `valid_for_infer=True` rows from `outputs/runs/calibration_45_validation.csv`,
-skips clips that already have a valid non-empty JSON response in `outputs/runs/`,
-and uploads remaining clips to the Modal GPU `/infer` endpoint.
+Reads `valid_for_infer=True` rows from both `outputs/runs/fake_45_validation.csv`
+and `outputs/runs/real_50_validation.csv` (configurable via `--validation-csvs`),
+skips clips that already have a valid non-empty JSON in `outputs/runs/` matching
+`modal_infer_<bucket>_<base>_*.json`, logs results to
+`outputs/runs/modal_infer_resume_log.csv`, and posts remaining clips to
+`https://thirdmarvin--deepfakex-gpu-worker-fastapi-app.us-east.modal.run/infer`.
 
 Usage:
-    # Preview what would be uploaded vs skipped (zero network calls)
+    # Preview what would be skipped vs uploaded (zero network calls)
     python scripts/run_modal_infer_45.py --dry-run
 
     # Smoke-test 2 clips first
     python scripts/run_modal_infer_45.py --limit 2
 
-    # Run full resumable batch
+    # Run full resumable batch across both buckets
     python scripts/run_modal_infer_45.py
 """
 
@@ -26,6 +29,7 @@ import os
 import re
 import sys
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -33,8 +37,13 @@ import httpx
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_MODAL_INFER_URL = "https://thirdmarvin--deepfakex-gpu-worker-fastapi-app.us-east.modal.run/infer"
+DEFAULT_VALIDATION_CSVS = [
+    REPO_ROOT / "outputs" / "runs" / "fake_45_validation.csv",
+    REPO_ROOT / "outputs" / "runs" / "real_50_validation.csv",
+]
 
-SUMMARY_COLUMNS = [
+RESUME_LOG_COLUMNS = [
+    "bucket",
     "index",
     "filename",
     "relative_path",
@@ -55,17 +64,39 @@ def _parse_bool(value: Any) -> bool:
 
 
 def sanitize_stem(name: str, max_len: int = 48) -> str:
-    """Create a filesystem-safe stem for deterministic JSON output filenames."""
+    """Create a filesystem-safe stem for JSON output filenames."""
     stem = Path(name).stem
     cleaned = re.sub(r"[^A-Za-z0-9._-]+", "_", stem).strip("._-")
     return (cleaned or "clip")[:max_len]
 
 
-def default_output_path(outputs_dir: Path, filename: str, sha256: str) -> Path:
-    """Deterministic output path for a clip inside outputs/runs/."""
-    safe = sanitize_stem(filename)
-    sha12 = (sha256 or "nohash")[:12]
-    return outputs_dir / f"modal_infer_45_{safe}_{sha12}.json"
+def infer_bucket_name(validation_csv: Path, row_label: str = "") -> str:
+    """Infer bucket tag ('fake', 'real', etc.) from validation CSV name or row label."""
+    stem = validation_csv.stem.lower()
+    if stem.startswith("fake"):
+        return "fake"
+    if stem.startswith("real"):
+        return "real"
+    lbl = row_label.strip().lower()
+    if lbl in {"fake", "real"}:
+        return lbl
+    cleaned = re.sub(r"_validation$", "", stem)
+    return sanitize_stem(cleaned, max_len=24) or "batch"
+
+
+def default_output_path(
+    outputs_dir: Path,
+    bucket: str,
+    filename: str,
+    sha256: str = "",
+    timestamp: str | None = None,
+) -> Path:
+    """Output path matching `modal_infer_<bucket>_<base>_*.json` inside outputs/runs/."""
+    base = sanitize_stem(filename)
+    suffix = timestamp or datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+    if sha256:
+        suffix = f"{suffix}_{sha256[:8]}"
+    return outputs_dir / f"modal_infer_{bucket}_{base}_{suffix}.json"
 
 
 def is_valid_non_empty_json(path: Path) -> bool:
@@ -79,21 +110,32 @@ def is_valid_non_empty_json(path: Path) -> bool:
         return False
 
 
-def find_existing_json(outputs_dir: Path, filename: str, sha256: str) -> Path | None:
-    """Check deterministic path first, then any non-empty modal_infer_*<sha12>*.json in outputs_dir."""
-    target = default_output_path(outputs_dir, filename, sha256)
-    if is_valid_non_empty_json(target):
-        return target
+def find_existing_json(
+    outputs_dir: Path,
+    bucket: str,
+    filename: str,
+    sha256: str = "",
+) -> Path | None:
+    """Return existing non-empty JSON matching `modal_infer_<bucket>_<base>_*.json`."""
+    if not outputs_dir.is_dir():
+        return None
 
-    if sha256 and len(sha256) >= 12 and outputs_dir.is_dir():
-        sha12 = sha256[:12]
-        for candidate in sorted(outputs_dir.glob(f"modal_infer_*{sha12}*.json")):
+    raw_base = Path(filename).stem
+    safe_base = sanitize_stem(filename)
+    patterns: list[str] = [f"modal_infer_{bucket}_{raw_base}_*.json"]
+    if safe_base != raw_base:
+        patterns.append(f"modal_infer_{bucket}_{safe_base}_*.json")
+    if sha256 and len(sha256) >= 12:
+        patterns.append(f"modal_infer_{bucket}_*{sha256[:12]}*.json")
+
+    for pattern in patterns:
+        for candidate in sorted(outputs_dir.glob(pattern)):
             if is_valid_non_empty_json(candidate):
                 return candidate
     return None
 
 
-def resolve_clip_path(row: dict[str, str], batch_dir: Path) -> Path:
+def resolve_clip_path(row: dict[str, str], batch_dir: Path | None = None) -> Path:
     """Resolve clip path from validation CSV row (`abs_path` or `batch_dir / relative_path`)."""
     abs_raw = (row.get("abs_path") or "").strip()
     if abs_raw:
@@ -101,7 +143,7 @@ def resolve_clip_path(row: dict[str, str], batch_dir: Path) -> Path:
         if p.is_file():
             return p
     rel_raw = (row.get("relative_path") or "").strip()
-    if rel_raw:
+    if rel_raw and batch_dir is not None:
         p = batch_dir / rel_raw
         if p.is_file():
             return p
@@ -123,14 +165,14 @@ def _write_json_atomic(target: Path, payload: dict[str, Any]) -> None:
     os.replace(tmp_path, target)
 
 
-def _write_summary_csv(summary_csv: Path, rows: list[dict[str, Any]]) -> None:
-    summary_csv.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = summary_csv.with_suffix(summary_csv.suffix + ".tmp")
+def _write_resume_log(log_csv: Path, rows: list[dict[str, Any]]) -> None:
+    log_csv.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = log_csv.with_suffix(log_csv.suffix + ".tmp")
     with tmp_path.open("w", encoding="utf-8", newline="") as handle:
-        writer = csv.DictWriter(handle, fieldnames=SUMMARY_COLUMNS)
+        writer = csv.DictWriter(handle, fieldnames=RESUME_LOG_COLUMNS)
         writer.writeheader()
         writer.writerows(rows)
-    os.replace(tmp_path, summary_csv)
+    os.replace(tmp_path, log_csv)
 
 
 def post_clip_to_modal(
@@ -167,10 +209,10 @@ def post_clip_to_modal(
 
 
 def run_modal_batch(
-    validation_csv: Path,
+    validation_csvs: list[Path] | Path,
     outputs_dir: Path,
+    log_csv: Path | None = None,
     endpoint: str = DEFAULT_MODAL_INFER_URL,
-    batch_dir: Path | None = None,
     timeout_sec: float = 240.0,
     retries: int = 2,
     limit: int | None = None,
@@ -178,23 +220,30 @@ def run_modal_batch(
     overwrite: bool = False,
     client: httpx.Client | None = None,
 ) -> dict[str, Any]:
-    """Run resumable Modal /infer uploads for all `valid_for_infer=True` clips."""
-    if not validation_csv.is_file():
+    """Run resumable Modal /infer uploads across one or more validation CSVs."""
+    csv_list = [validation_csvs] if isinstance(validation_csvs, Path) else list(validation_csvs)
+    existing_csvs = [p for p in csv_list if p.is_file()]
+    if not existing_csvs:
+        joined = ", ".join(str(p) for p in csv_list)
         raise FileNotFoundError(
-            f"Validation CSV not found: {validation_csv}. Run scripts/validate_calibration_45.py first."
+            f"No validation CSV found ({joined}). Run scripts/validate_calibration_45.py first."
         )
 
-    resolved_batch_dir = batch_dir or (REPO_ROOT / "samples" / "calibration" / "batch_45")
-    with validation_csv.open("r", encoding="utf-8-sig", newline="") as handle:
-        all_rows = list(csv.DictReader(handle))
+    queue: list[tuple[str, Path, dict[str, str]]] = []
+    for csv_path in existing_csvs:
+        with csv_path.open("r", encoding="utf-8-sig", newline="") as handle:
+            for row in csv.DictReader(handle):
+                if not _parse_bool(row.get("valid_for_infer")):
+                    continue
+                bucket = infer_bucket_name(csv_path, row.get("label", ""))
+                queue.append((bucket, csv_path, row))
 
-    valid_rows = [r for r in all_rows if _parse_bool(r.get("valid_for_infer"))]
     if limit is not None and limit >= 0:
-        valid_rows = valid_rows[:limit]
+        queue = queue[:limit]
 
     outputs_dir.mkdir(parents=True, exist_ok=True)
-    summary_csv = outputs_dir / "modal_infer_45_summary.csv"
-    summary_rows: list[dict[str, Any]] = []
+    resolved_log_csv = log_csv or (outputs_dir / "modal_infer_resume_log.csv")
+    log_rows: list[dict[str, Any]] = []
 
     skipped = 0
     uploaded = 0
@@ -209,21 +258,22 @@ def run_modal_batch(
         )
 
     try:
-        for row in valid_rows:
+        for bucket, _csv_path, row in queue:
             filename = row.get("filename", "")
             rel_path = row.get("relative_path", "")
             sha256 = row.get("sha256", "")
             label = row.get("label", "unknown")
             idx = row.get("index", "")
 
-            existing = None if overwrite else find_existing_json(outputs_dir, filename, sha256)
+            existing = None if overwrite else find_existing_json(outputs_dir, bucket, filename, sha256)
             if existing is not None:
                 skipped += 1
                 payload = json.loads(existing.read_text(encoding="utf-8"))
                 vf, au, ls = _extract_signal_scores(payload)
-                print(f"[SKIP] {filename} -> already exists: {existing.name} (face={vf}, audio={au})")
-                summary_rows.append(
+                print(f"[SKIP] [{bucket}] {filename} -> already exists: {existing.name} (face={vf}, audio={au})")
+                log_rows.append(
                     {
+                        "bucket": bucket,
                         "index": idx,
                         "filename": filename,
                         "relative_path": rel_path,
@@ -240,15 +290,19 @@ def run_modal_batch(
                 )
                 continue
 
-            clip_path = resolve_clip_path(row, resolved_batch_dir)
-            target_json = default_output_path(outputs_dir, filename, sha256)
+            fallback_dir = REPO_ROOT / "samples" / "calibration" / (
+                "fake_45" if bucket == "fake" else "real_50" if bucket == "real" else bucket
+            )
+            clip_path = resolve_clip_path(row, fallback_dir)
+            target_json = default_output_path(outputs_dir, bucket, filename, sha256=sha256)
 
             if dry_run:
                 dry_run_pending += 1
                 exists_flag = clip_path.is_file()
-                print(f"[DRY-RUN] would upload {filename} (exists={exists_flag}) -> {target_json.name}")
-                summary_rows.append(
+                print(f"[DRY-RUN] [{bucket}] would upload {filename} (exists={exists_flag}) -> {target_json.name}")
+                log_rows.append(
                     {
+                        "bucket": bucket,
                         "index": idx,
                         "filename": filename,
                         "relative_path": rel_path,
@@ -268,9 +322,10 @@ def run_modal_batch(
             if not clip_path.is_file():
                 failed += 1
                 err_msg = f"Clip file missing on disk: {clip_path}"
-                print(f"[FAIL] {filename} -> {err_msg}")
-                summary_rows.append(
+                print(f"[FAIL] [{bucket}] {filename} -> {err_msg}")
+                log_rows.append(
                     {
+                        "bucket": bucket,
                         "index": idx,
                         "filename": filename,
                         "relative_path": rel_path,
@@ -285,7 +340,7 @@ def run_modal_batch(
                         "error": err_msg,
                     }
                 )
-                _write_summary_csv(summary_csv, summary_rows)
+                _write_resume_log(resolved_log_csv, log_rows)
                 continue
 
             t0 = time.perf_counter()
@@ -302,11 +357,12 @@ def run_modal_batch(
                 vf, au, ls = _extract_signal_scores(payload)
                 uploaded += 1
                 print(
-                    f"[OK]   {filename} ({elapsed:.2f}s) -> {target_json.name} "
+                    f"[OK]   [{bucket}] {filename} ({elapsed:.2f}s) -> {target_json.name} "
                     f"(face={vf}, audio={au}, lip={ls})"
                 )
-                summary_rows.append(
+                log_rows.append(
                     {
+                        "bucket": bucket,
                         "index": idx,
                         "filename": filename,
                         "relative_path": rel_path,
@@ -325,9 +381,10 @@ def run_modal_batch(
                 elapsed = round(time.perf_counter() - t0, 2)
                 failed += 1
                 err_msg = str(exc)
-                print(f"[FAIL] {filename} ({elapsed:.2f}s) -> {err_msg}")
-                summary_rows.append(
+                print(f"[FAIL] [{bucket}] {filename} ({elapsed:.2f}s) -> {err_msg}")
+                log_rows.append(
                     {
+                        "bucket": bucket,
                         "index": idx,
                         "filename": filename,
                         "relative_path": rel_path,
@@ -342,20 +399,20 @@ def run_modal_batch(
                         "error": err_msg,
                     }
                 )
-            _write_summary_csv(summary_csv, summary_rows)
+            _write_resume_log(resolved_log_csv, log_rows)
     finally:
         if owns_client and active_client is not None:
             active_client.close()
 
     if not dry_run:
-        _write_summary_csv(summary_csv, summary_rows)
+        _write_resume_log(resolved_log_csv, log_rows)
 
     result = {
-        "validation_csv": str(validation_csv),
+        "validation_csvs": [str(p) for p in existing_csvs],
         "outputs_dir": str(outputs_dir),
-        "summary_csv": str(summary_csv),
+        "log_csv": str(resolved_log_csv),
         "endpoint": endpoint,
-        "valid_rows_considered": len(valid_rows),
+        "valid_rows_considered": len(queue),
         "skipped_existing": skipped,
         "uploaded_ok": uploaded,
         "failed": failed,
@@ -363,7 +420,7 @@ def run_modal_batch(
         "dry_run": dry_run,
     }
     print(
-        f"\n=== Modal Batch-45 Summary ===\n"
+        f"\n=== Modal Resume Batch Summary ===\n"
         f"Considered={result['valid_rows_considered']} | Skipped={skipped} | "
         f"Uploaded OK={uploaded} | Failed={failed} | Dry-run pending={dry_run_pending}"
     )
@@ -372,12 +429,15 @@ def run_modal_batch(
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Resumable Modal GPU /infer runner for validated calibration_45 clips."
+        description="Resumable Modal GPU /infer runner for fake_45 and real_50 validation CSVs."
     )
     parser.add_argument(
+        "--validation-csvs",
         "--validation-csv",
+        dest="validation_csvs",
+        nargs="+",
         type=Path,
-        default=REPO_ROOT / "outputs" / "runs" / "calibration_45_validation.csv",
+        default=DEFAULT_VALIDATION_CSVS,
     )
     parser.add_argument(
         "--outputs-dir",
@@ -385,9 +445,9 @@ def main(argv: list[str] | None = None) -> int:
         default=REPO_ROOT / "outputs" / "runs",
     )
     parser.add_argument(
-        "--batch-dir",
+        "--log-csv",
         type=Path,
-        default=REPO_ROOT / "samples" / "calibration" / "batch_45",
+        default=REPO_ROOT / "outputs" / "runs" / "modal_infer_resume_log.csv",
     )
     parser.add_argument(
         "--endpoint",
@@ -402,10 +462,10 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     res = run_modal_batch(
-        validation_csv=args.validation_csv,
+        validation_csvs=args.validation_csvs,
         outputs_dir=args.outputs_dir,
+        log_csv=args.log_csv,
         endpoint=args.endpoint,
-        batch_dir=args.batch_dir,
         timeout_sec=args.timeout,
         retries=args.retries,
         limit=args.limit,
