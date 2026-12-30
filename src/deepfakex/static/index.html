@@ -440,7 +440,7 @@
             Select or record a video to open the live forensic examination player.<br/>
             Real-time frame stepping, clip-window scrubbing, and face-landmark overlay render here.
           </div>
-          <video id="previewVideo" playsinline muted controlslist="nodownload"></video>
+          <video id="previewVideo" playsinline controlslist="nodownload"></video>
           <canvas id="overlayCanvas"></canvas>
         </div>
         <div class="timeline-box">
@@ -519,6 +519,8 @@
             <button id="exportReportBtn" class="btn-ghost" type="button" disabled>Export Forensic Report (JSON)</button>
             <button id="printScorecardBtn" class="btn-ghost" type="button" disabled>Print Scorecard</button>
             <button id="playPauseBtn" class="btn-ghost" type="button" disabled>Play / Pause</button>
+            <button id="unmuteBtn" class="btn-ghost hidden" type="button">Unmute Audio</button>
+            <span id="audioTrackBadge" class="badge-tag hidden" style="align-self:center;">Audio: pending</span>
             <button id="stepFrameBtn" class="btn-ghost" type="button" disabled>Frame Stepper (+1f)</button>
           </div>
 
@@ -609,6 +611,8 @@
     const exportReportBtn = document.getElementById("exportReportBtn");
     const printScorecardBtn = document.getElementById("printScorecardBtn");
     const playPauseBtn = document.getElementById("playPauseBtn");
+    const unmuteBtn = document.getElementById("unmuteBtn");
+    const audioTrackBadge = document.getElementById("audioTrackBadge");
     const stepFrameBtn = document.getElementById("stepFrameBtn");
     const calibrationBadge = document.getElementById("calibrationBadge");
     const overlayBadge = document.getElementById("overlayBadge");
@@ -772,54 +776,175 @@
       rafId = requestAnimationFrame(tick);
     }
 
-    function setFile(file) {
-      selectedFile = file || null;
+    function isVideoFile(file) {
+      if (!file) return false;
+      return (file.type || "").startsWith("video/") || /\.(mp4|mov|webm|mkv|m4v)$/i.test(file.name || "");
+    }
+
+    function updateAudioTrackBadge(media) {
+      if (!selectedFile) {
+        audioTrackBadge.classList.add("hidden");
+        return;
+      }
+      const streams = (media && Array.isArray(media.audio_streams)) ? media.audio_streams : null;
+      if (streams === null) {
+        audioTrackBadge.textContent = isVideoFile(selectedFile) ? "Audio: checking" : "Audio file";
+        audioTrackBadge.classList.remove("hidden");
+        return;
+      }
+      if (streams.length === 0) {
+        audioTrackBadge.textContent = "No audio track";
+        audioTrackBadge.classList.remove("hidden");
+        unmuteBtn.classList.add("hidden");
+        return;
+      }
+      const a0 = streams[0] || {};
+      const codec = a0.codec ? String(a0.codec).toUpperCase() : "AUDIO";
+      const sr = typeof a0.sample_rate === "number" && a0.sample_rate > 0
+        ? `${(a0.sample_rate / 1000).toFixed(a0.sample_rate % 1000 === 0 ? 0 : 1)}kHz`
+        : "";
+      audioTrackBadge.textContent = sr ? `${codec} ${sr}` : codec;
+      audioTrackBadge.classList.remove("hidden");
+    }
+
+    function resetExaminationState() {
       lastForensicReport = null;
       overlayTracks = [];
       overlaySource = "CLIENT_PREVIEW_UNVERIFIED";
       overlaySourceTag.textContent = overlaySource;
       overlayBadge.textContent = overlaySource;
+      calibrationBadge.textContent = CALIBRATION_STATUS_FLAG;
+      nativeFps = 30.0;
+
+      resetStages();
+      sessionPill.textContent = "LIVE FORENSIC SESSION // STANDBY";
+      errorBanner.style.display = "none";
+      qualityFloorBanner.style.display = "none";
+      provenanceBanner.style.display = "none";
+      conflictBanner.style.display = "none";
+      verdictBox.style.display = "none";
+      printableScorecard.style.display = "none";
+      techDetails.classList.add("hidden");
+      jsonOut.textContent = "";
+      exportReportBtn.disabled = true;
+      printScorecardBtn.disabled = true;
+
+      chartScore.textContent = "-- [STANDBY]";
+      chartScore.className = "chart-score";
+      chartLine.setAttribute("points", "10,50 410,50");
+      chartDots.innerHTML = "";
+
+      const segs = Array.from(clipSegments.querySelectorAll(".clip-seg"));
+      segs.forEach((seg, idx) => {
+        seg.className = "clip-seg";
+        seg.textContent = `CLIP ${idx + 1}/3 [IDLE]`;
+        seg.onclick = null;
+      });
+      clipLabel.textContent = "32-frame contiguous temporal window";
+      timecodeLabel.textContent = "00:00.00 / 00:00.00 (-- fps)";
+      frameScrubber.value = 0;
+
+      roFace.textContent = "--";
+      roAudio.textContent = "--";
+      roLip.textContent = "--";
+      roProvenance.textContent = "--";
+      roIntegrity.textContent = "--";
+
+      unmuteBtn.classList.add("hidden");
+      audioTrackBadge.classList.add("hidden");
+      ctx.clearRect(0, 0, overlayCanvas.width, overlayCanvas.height);
+    }
+
+    function attachSelectedVideoToPlayer(file) {
+      if (!isVideoFile(file)) return false;
+      if (!objectUrl) {
+        objectUrl = URL.createObjectURL(file);
+      }
+      if (previewVideo.getAttribute("src") !== objectUrl) {
+        previewVideo.src = objectUrl;
+      }
+      previewVideo.style.display = "block";
+      stageEmpty.style.display = "none";
+      previewVideo.onloadedmetadata = () => {
+        timecodeLabel.textContent = `00:00.00 / ${fmtTime(previewVideo.duration)} (${nativeFps.toFixed(2)} fps)`;
+        syncPlaybackControls();
+        startRenderLoop();
+      };
+      syncPlaybackControls();
+      return true;
+    }
+
+    function startExaminationPlayback() {
+      if (!selectedFile || !attachSelectedVideoToPlayer(selectedFile)) return;
+      startRenderLoop();
+      previewVideo.muted = false;
+      unmuteBtn.classList.add("hidden");
+      try {
+        if (previewVideo.ended) previewVideo.currentTime = 0;
+        const p = previewVideo.play();
+        if (p && typeof p.then === "function") {
+          p.then(() => {
+            syncPlaybackControls();
+          }).catch(() => {
+            // Browser blocked unmuted autoplay: fall back to muted playback + show Unmute Audio button
+            previewVideo.muted = true;
+            unmuteBtn.classList.remove("hidden");
+            previewVideo.play().catch(() => {}).finally(() => {
+              syncPlaybackControls();
+            });
+          });
+        }
+      } catch (_err) {
+        previewVideo.muted = true;
+        unmuteBtn.classList.remove("hidden");
+        previewVideo.play().catch(() => {});
+      }
+      syncPlaybackControls();
+    }
+
+    function setFile(file) {
+      if (rafId) {
+        cancelAnimationFrame(rafId);
+        rafId = null;
+      }
+      previewVideo.pause();
+      previewVideo.muted = false;
+      previewVideo.currentTime = 0;
 
       if (objectUrl) {
         URL.revokeObjectURL(objectUrl);
         objectUrl = null;
       }
 
+      selectedFile = file || null;
+      resetExaminationState();
+
       if (selectedFile) {
         const mb = (selectedFile.size / (1024 * 1024)).toFixed(2);
         fileInfo.textContent = `${selectedFile.name} (${mb} MB)`;
         checkBtn.disabled = false;
 
-        if ((selectedFile.type || "").startsWith("video/") || /\.(mp4|mov|webm|mkv)$/i.test(selectedFile.name)) {
-          objectUrl = URL.createObjectURL(selectedFile);
-          previewVideo.src = objectUrl;
-          previewVideo.style.display = "block";
-          stageEmpty.style.display = "none";
-          frameScrubber.disabled = false;
-          playPauseBtn.disabled = false;
-          stepFrameBtn.disabled = false;
-          previewVideo.onloadedmetadata = () => {
-            timecodeLabel.textContent = `00:00.00 / ${fmtTime(previewVideo.duration)} (${nativeFps.toFixed(2)} fps)`;
-            startRenderLoop();
-          };
+        if (isVideoFile(selectedFile)) {
+          attachSelectedVideoToPlayer(selectedFile);
+          updateAudioTrackBadge(null);
         } else {
+          previewVideo.removeAttribute("src");
+          previewVideo.load();
           previewVideo.style.display = "none";
           stageEmpty.style.display = "block";
           stageEmpty.textContent = `Audio/Media loaded: ${selectedFile.name} (${mb} MB). Ready for forensic analysis.`;
-          frameScrubber.disabled = true;
-          playPauseBtn.disabled = true;
-          stepFrameBtn.disabled = true;
+          updateAudioTrackBadge(null);
+          syncPlaybackControls();
         }
       } else {
         fileInfo.textContent = "No file selected";
         checkBtn.disabled = true;
         previewVideo.removeAttribute("src");
+        previewVideo.load();
         previewVideo.style.display = "none";
         stageEmpty.style.display = "block";
         stageEmpty.innerHTML = "Select or record a video to open the live forensic examination player.<br/>Real-time frame stepping, clip-window scrubbing, and face-landmark overlay render here.";
-        frameScrubber.disabled = true;
-        playPauseBtn.disabled = true;
-        stepFrameBtn.disabled = true;
+        syncPlaybackControls();
       }
     }
 
@@ -842,11 +967,19 @@
       playPauseBtn.disabled = !hasVideo;
       stepFrameBtn.disabled = !hasVideo;
       playPauseBtn.textContent = (!hasVideo || previewVideo.paused) ? "Play / Pause" : "Pause";
+      if (!hasVideo || !previewVideo.muted) {
+        unmuteBtn.classList.add("hidden");
+      }
     }
 
     previewVideo.addEventListener("play", syncPlaybackControls);
     previewVideo.addEventListener("pause", syncPlaybackControls);
     previewVideo.addEventListener("ended", syncPlaybackControls);
+    previewVideo.addEventListener("volumechange", syncPlaybackControls);
+    previewVideo.addEventListener("timeupdate", () => {
+      syncPlaybackControls();
+      drawOverlay();
+    });
 
     frameScrubber.oninput = () => {
       if (previewVideo.duration) {
@@ -863,6 +996,15 @@
       }
       syncPlaybackControls();
     };
+    unmuteBtn.onclick = () => {
+      if (previewVideo.style.display !== "block") return;
+      previewVideo.muted = false;
+      unmuteBtn.classList.add("hidden");
+      if (previewVideo.paused) {
+        previewVideo.play().catch(() => {});
+      }
+      syncPlaybackControls();
+    };
     stepFrameBtn.onclick = () => {
       if (previewVideo.style.display !== "block") return;
       previewVideo.pause();
@@ -874,29 +1016,7 @@
     clearBtn.onclick = () => {
       fileInput.value = "";
       cameraInput.value = "";
-      previewVideo.pause();
       setFile(null);
-      syncPlaybackControls();
-      resetStages();
-      sessionPill.textContent = "LIVE FORENSIC SESSION // STANDBY";
-      errorBanner.style.display = "none";
-      qualityFloorBanner.style.display = "none";
-      provenanceBanner.style.display = "none";
-      conflictBanner.style.display = "none";
-      verdictBox.style.display = "none";
-      printableScorecard.style.display = "none";
-      techDetails.classList.add("hidden");
-      exportReportBtn.disabled = true;
-      printScorecardBtn.disabled = true;
-      chartScore.textContent = "-- [STANDBY]";
-      chartScore.className = "chart-score";
-      chartLine.setAttribute("points", "10,50 410,50");
-      chartDots.innerHTML = "";
-      roFace.textContent = "--";
-      roAudio.textContent = "--";
-      roLip.textContent = "--";
-      roProvenance.textContent = "--";
-      roIntegrity.textContent = "--";
     };
 
     async function computeClientSha256(file) {
@@ -1144,11 +1264,8 @@
     async function runCheck() {
       if (!selectedFile) return;
       isAnalyzing = true;
-      if (previewVideo.style.display === "block") {
-        previewVideo.pause();
-        syncPlaybackControls();
-        startRenderLoop();
-      }
+      // Trigger playback synchronously inside the Check Media click gesture
+      startExaminationPlayback();
       errorBanner.style.display = "none";
       qualityFloorBanner.style.display = "none";
       provenanceBanner.style.display = "none";
@@ -1193,6 +1310,7 @@
         const data = await res.json();
         const report = buildForensicReportV1(data, selectedFile, clientSha256);
         lastForensicReport = report;
+        updateAudioTrackBadge(data.media);
 
         if (report.media_metadata.fps_native) {
           nativeFps = report.media_metadata.fps_native;
