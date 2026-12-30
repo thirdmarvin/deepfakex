@@ -48,6 +48,9 @@ image = (
         {
             "PYTHONPATH": "/root",
             "DEEPFAKEX_GIT_COMMIT": _resolve_deploy_git_commit(),
+            "DEEPFAKEX_ENABLE_MATH_TELEMETRY": os.environ.get(
+                "DEEPFAKEX_ENABLE_MATH_TELEMETRY", "1"
+            ),
             "DEEPFAKEX_OUTPUTS_DIR": "/tmp/deepfakex_outputs",
             "DEEPFAKEX_GPU_BACKEND_URL": os.environ.get(
                 "DEEPFAKEX_GPU_BACKEND_URL", DEFAULT_GPU_WORKER_URL

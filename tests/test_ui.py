@@ -35,6 +35,9 @@ def test_root_serves_standalone_html_ui() -> None:
     assert "modality_conflict" in html
     assert "LINEAR FUSED" in html
     assert "roFused" in html
+    assert "MATH TELEMETRY (SHADOW)" in html
+    assert "shadow_signals" in html
+    assert "math_forensics" in html
     # Video player auto-play on Check Media, unmuted default, fallback Unmute Audio, audio badge, and reset sync
     assert '<video id="previewVideo" playsinline webkit-playsinline controlslist="nodownload">' in html
     assert '<video id="previewVideo" playsinline muted' not in html

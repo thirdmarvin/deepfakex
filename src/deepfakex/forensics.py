@@ -13,6 +13,7 @@ from typing import Any
 
 from deepfakex.calibration import calibrate_verdict
 from deepfakex.detectors import run_detectors
+from deepfakex.math_forensics import compute_math_forensics, is_math_telemetry_enabled
 from deepfakex.provenance import inspect_provenance
 from deepfakex.schemas import AnalysisDossier, ContainerMetadata, StreamSummary
 
@@ -219,6 +220,21 @@ def analyze_media_file(
     signals = run_detectors(file_path, media, ffmpeg_bin=ffmpeg_bin)
     verdict = calibrate_verdict(provenance, signals)
 
+    shadow_signals: dict[str, Any] = {}
+    if is_math_telemetry_enabled():
+        try:
+            shadow_signals["math_forensics"] = compute_math_forensics(
+                provenance=provenance,
+                signals=signals,
+                verdict=verdict,
+                file_path=file_path,
+                media=media,
+                ffmpeg_bin=ffmpeg_bin,
+            )
+        except Exception:
+            # Shadow telemetry must never fail or alter the primary forensic dossier
+            pass
+
     return AnalysisDossier(
         dossier_id=uuid.uuid4().hex[:12],
         analyzed_at_utc=datetime.now(timezone.utc),
@@ -231,4 +247,5 @@ def analyze_media_file(
         provenance=provenance,
         signals=signals,
         verdict=verdict,
+        shadow_signals=shadow_signals,
     )

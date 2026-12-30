@@ -532,6 +532,10 @@
             <div class="readout-row"><span class="readout-key">LINEAR FUSED</span><span id="roFused" class="readout-val">--</span></div>
             <div class="readout-row"><span class="readout-key">C2PA PROVENANCE</span><span id="roProvenance" class="readout-val">--</span></div>
             <div class="readout-row"><span class="readout-key">MODEL INTEGRITY</span><span id="roIntegrity" class="readout-val">--</span></div>
+            <details id="mathShadowDetails" style="margin-top:4px;padding:6px 8px;background:#0b1322;border:1px solid #1b2a42;border-radius:4px;">
+              <summary style="font-size:0.72rem;color:var(--muted);letter-spacing:0.05em;font-weight:600;">MATH TELEMETRY (SHADOW)</summary>
+              <div id="roMathShadow" style="margin-top:6px;color:var(--muted);font-size:0.72rem;line-height:1.45;word-break:break-word;">--</div>
+            </details>
           </div>
 
           <div class="action-footer">
@@ -627,6 +631,7 @@
     const roFused = document.getElementById("roFused");
     const roProvenance = document.getElementById("roProvenance");
     const roIntegrity = document.getElementById("roIntegrity");
+    const roMathShadow = document.getElementById("roMathShadow");
 
     const exportReportBtn = document.getElementById("exportReportBtn");
     const printScorecardBtn = document.getElementById("printScorecardBtn");
@@ -870,6 +875,7 @@
       roFused.textContent = "--";
       roProvenance.textContent = "--";
       roIntegrity.textContent = "--";
+      roMathShadow.textContent = "--";
 
       unmuteBtn.classList.add("hidden");
       audioTrackBadge.classList.add("hidden");
@@ -1158,7 +1164,8 @@
           rationale: qf.triggered ? (qf.reason || v.rationale) : (v.rationale || "")
         },
         provenance: dossier.provenance || {},
-        signals: dossier.signals || []
+        signals: dossier.signals || [],
+        shadow_signals: dossier.shadow_signals || {}
       };
     }
 
@@ -1411,6 +1418,19 @@
           roProvenance.textContent = `C2PA: ${prov.status || "missing"}`;
         }
         roIntegrity.textContent = `${report.model_provenance.checkpoint || "local_cpu_baseline"} (${report.git_commit})`;
+
+        const mf = (report.shadow_signals || {}).math_forensics || null;
+        if (mf) {
+          const sLogit = mf.log_odds_fusion ? mf.log_odds_fusion.s_logit : "n/a";
+          const conflictK = mf.dempster_shafer ? mf.dempster_shafer.conflict_k : "n/a";
+          const audioDelta = mf.disagreement_metrics ? mf.disagreement_metrics.audio_delta : "n/a";
+          const meanRlf = mf.fft_high_freq_ratio ? mf.fft_high_freq_ratio.mean_r_hf : "n/a";
+          roMathShadow.textContent =
+            `s_logit=${sLogit ?? "n/a"} | conflict_k=${conflictK ?? "n/a"} | ` +
+            `audio_delta=${audioDelta ?? "n/a"} | mean_r_hf=${meanRlf ?? "n/a"} (shadow_only)`;
+        } else {
+          roMathShadow.textContent = "disabled (DEEPFAKEX_ENABLE_MATH_TELEMETRY=0)";
+        }
 
         if (report.modality_conflict) {
           const escNote = report.escalation_reason === "modality_conflict_strict_no_c2pa_fake"

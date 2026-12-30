@@ -119,6 +119,7 @@ class AnalysisDossier(BaseModel):
     provenance: ProvenanceSummary = Field(default_factory=ProvenanceSummary)
     signals: list[DetectorSignal] = Field(default_factory=list)
     verdict: VerdictSummary = Field(default_factory=VerdictSummary)
+    shadow_signals: dict[str, Any] = Field(default_factory=dict)
     saved_to: str | None = None
 
 
