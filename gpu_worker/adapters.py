@@ -435,28 +435,77 @@ def _align_single_clip_locked(
     return np.stack(aligned, axis=0)
 
 
+def _build_normalized_overlay_tracks(
+    tracks: list[dict[str, Any] | None],
+    canvas_size: int = 640,
+    orig_w: int | None = None,
+    orig_h: int | None = None,
+    max_entries: int = 64,
+) -> list[dict[str, Any]]:
+    """Convert letterboxed/pillarboxed canvas face boxes & 5-point landmarks to [0, 1] video coords."""
+    valid_items = [(idx, t) for idx, t in enumerate(tracks) if t is not None]
+    if not valid_items:
+        return []
+
+    if orig_w and orig_h and orig_w > 0 and orig_h > 0:
+        scale = min(canvas_size / float(orig_w), canvas_size / float(orig_h))
+        scaled_w = float(orig_w) * scale
+        scaled_h = float(orig_h) * scale
+        pad_x = (canvas_size - scaled_w) / 2.0
+        pad_y = (canvas_size - scaled_h) / 2.0
+    else:
+        scaled_w = float(canvas_size)
+        scaled_h = float(canvas_size)
+        pad_x = 0.0
+        pad_y = 0.0
+
+    def _nx(x: float) -> float:
+        return round(float(np.clip((x - pad_x) / max(1.0, scaled_w), 0.0, 1.0)), 4)
+
+    def _ny(y: float) -> float:
+        return round(float(np.clip((y - pad_y) / max(1.0, scaled_h), 0.0, 1.0)), 4)
+
+    step = max(1, len(valid_items) // max_entries)
+    sampled = valid_items[::step][:max_entries]
+    out: list[dict[str, Any]] = []
+    for frame_idx, tr in sampled:
+        b = tr["box"]
+        entry: dict[str, Any] = {
+            "frame_index": int(frame_idx),
+            "box": [_nx(float(b[0])), _ny(float(b[1])), _nx(float(b[2])), _ny(float(b[3]))],
+        }
+        lm5 = tr.get("landmarks5")
+        if lm5 is not None:
+            entry["landmarks5"] = [[_nx(float(p[0])), _ny(float(p[1]))] for p in lm5]
+        out.append(entry)
+    return out
+
+
 def _extract_aligned_ftcn_clips(
     frames: list[np.ndarray],
     clip_len: int = 32,
     max_clips: int = 3,
     target_size: int = 224,
-) -> tuple[list[np.ndarray], int, str, list[dict[str, int]]]:
+    orig_w: int | None = None,
+    orig_h: int | None = None,
+) -> tuple[list[np.ndarray], int, str, list[dict[str, int]], list[dict[str, Any]]]:
     """Build temporally stabilized, clip-locked 32-frame face clips for FTCN+TT.
 
-    Returns (clips_list, faces_detected_count, alignment_mode, clip_windows_meta).
+    Returns (clips_list, faces_detected_count, alignment_mode, clip_windows_meta, overlay_tracks).
     """
     if not frames:
-        return [], 0, "none", []
+        return [], 0, "none", [], []
 
     try:
         import cv2  # type: ignore[import-not-found]
     except ImportError:
-        return [], 0, "none", []
+        return [], 0, "none", [], []
 
     yunet_env = os.environ.get("YUNET_MODEL_PATH", "").strip()
     yunet_path = Path(yunet_env).expanduser() if yunet_env else None
 
     active_frames = frames
+    rotated = False
     tracks, mode = _detect_face_tracks_single_pass(active_frames, cv2, yunet_path)
     valid_indices = [i for i, t in enumerate(tracks) if t is not None]
 
@@ -470,10 +519,11 @@ def _extract_aligned_ftcn_clips(
                 active_frames = [cv2.rotate(f, rot_code) for f in frames]
                 tracks, mode = _detect_face_tracks_single_pass(active_frames, cv2, yunet_path)
                 valid_indices = [i for i, t in enumerate(tracks) if t is not None]
+                rotated = True
                 break
 
     if not valid_indices:
-        return [], 0, "none", []
+        return [], 0, "none", [], []
 
     windows = _select_contiguous_clip_indices(valid_indices, clip_len=clip_len, max_clips=max_clips)
     clips: list[np.ndarray] = []
@@ -490,7 +540,18 @@ def _extract_aligned_ftcn_clips(
                 }
             )
 
-    return clips, len(valid_indices), mode, window_meta
+    canvas_sz = int(active_frames[0].shape[0])
+    overlay_tracks = (
+        []
+        if rotated
+        else _build_normalized_overlay_tracks(
+            tracks,
+            canvas_size=canvas_sz,
+            orig_w=orig_w,
+            orig_h=orig_h,
+        )
+    )
+    return clips, len(valid_indices), mode, window_meta, overlay_tracks
 
 
 def _crop_faces_from_frames(
@@ -499,7 +560,7 @@ def _crop_faces_from_frames(
     margin_ratio: float = 0.2,
 ) -> list[np.ndarray]:
     """Legacy per-frame face crop helper retained for backward compatibility."""
-    clips, _, _, _ = _extract_aligned_ftcn_clips(
+    clips, _, _, _, _ = _extract_aligned_ftcn_clips(
         frames, clip_len=min(32, max(1, len(frames))), max_clips=1, target_size=target_size
     )
     if not clips:
@@ -893,17 +954,26 @@ class FTCNAdapter:
             max_frames=128,
             canvas_size=640,
         )
+        vstream = media.video_streams[0] if media.video_streams else None
+        orig_w = vstream.width if vstream else None
+        orig_h = vstream.height if vstream else None
         extracted = _extract_aligned_ftcn_clips(
             rgb_frames,
             clip_len=clip_len,
             max_clips=3,
             target_size=224,
+            orig_w=orig_w,
+            orig_h=orig_h,
         )
-        if len(extracted) == 4:
-            aligned_clips, faces_detected, alignment_mode, window_meta = extracted
+        if len(extracted) == 5:
+            aligned_clips, faces_detected, alignment_mode, window_meta, overlay_tracks = extracted
+        elif len(extracted) == 4:
+            aligned_clips, faces_detected, alignment_mode, window_meta = extracted  # type: ignore[misc]
+            overlay_tracks = []
         else:
             aligned_clips, faces_detected, alignment_mode = extracted  # type: ignore[misc]
             window_meta = []
+            overlay_tracks = []
 
         face_det_rate = round(faces_detected / max(1, len(rgb_frames)), 4)
 
@@ -922,6 +992,8 @@ class FTCNAdapter:
                         "face_detection_rate": 0.0,
                         "alignment_mode": alignment_mode,
                         "clip_windows": [],
+                        "overlay_source": "CLIENT_PREVIEW_UNVERIFIED",
+                        "overlay_tracks": [],
                         "weights_loaded_keys": self._weights_loaded_keys,
                         "weights_total_keys": self._weights_total_keys,
                     },
@@ -973,6 +1045,8 @@ class FTCNAdapter:
                     "clip_probs": [round(p, 4) for p in clip_probs],
                     "clip_windows": clip_windows,
                     "alignment_mode": alignment_mode,
+                    "overlay_source": "SERVER_VERIFIED" if overlay_tracks else "CLIENT_PREVIEW_UNVERIFIED",
+                    "overlay_tracks": overlay_tracks,
                     "weights_loaded_keys": self._weights_loaded_keys,
                     "weights_total_keys": self._weights_total_keys,
                     "checkpoint": str(self.checkpoint_path.name) if self.checkpoint_path else None,
