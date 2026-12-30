@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from deepfakex.provenance import detect_c2pa_ai_generator
 from deepfakex.schemas import (
     CalibrationSummary,
     DetectorSignal,
@@ -140,8 +141,14 @@ def calibrate_verdict(
             calibration=calibration,
         )
 
-    # 2. Validated C2PA Content Credentials with no high-confidence manipulation conflict
-    if provenance.status == "verified" and (fused_prob is None or fused_prob < upper):
+    c2pa_ai_gen = provenance.c2pa_ai_generator or (
+        detect_c2pa_ai_generator(provenance.claim_generator, provenance.signer)
+        if provenance.c2pa_present
+        else None
+    )
+
+    # 2. Validated C2PA Content Credentials (non-AI-generator) with no high-confidence manipulation conflict
+    if provenance.status == "verified" and not c2pa_ai_gen and (fused_prob is None or fused_prob < upper):
         real_conf = round(max(0.80, 1.0 - (fused_prob or 0.15)), 4)
         return VerdictSummary(
             label="likely_real",
@@ -259,7 +266,98 @@ def calibrate_verdict(
             calibration=calibration,
         )
 
-    # 6. Calibrated decision bands when GPU / high-confidence detectors are active
+    # 6b. Modality disagreement / high-confidence single-stream escalation:
+    #     Never let a near-zero video_face score (e.g. 0.0001 on studio AI avatars like HeyGen)
+    #     average down a strong audio_spectrogram hit (>= 0.65 ensemble or wav2vec2_score >= 0.85)
+    #     into likely_real. Keep raw ML fused_fake_probability untouched for transparency.
+    video_high_conf = next(
+        (s for s in high_conf_signals if s.name == "video_face" and s.fake_probability is not None),
+        None,
+    )
+    audio_high_conf = next(
+        (s for s in high_conf_signals if s.name == "audio_spectrogram" and s.fake_probability is not None),
+        None,
+    )
+    if video_high_conf is not None and audio_high_conf is not None:
+        v_prob = float(video_high_conf.fake_probability)
+        a_prob = float(audio_high_conf.fake_probability)
+        a_metrics = audio_high_conf.metrics or {}
+        w2v_raw = a_metrics.get("wav2vec2_score", a_metrics.get("primary_prob"))
+        w2v_score = float(w2v_raw) if isinstance(w2v_raw, (int, float)) else None
+        strong_audio_hit = a_prob >= 0.65 or (w2v_score is not None and w2v_score >= 0.85)
+        strong_video_hit = v_prob >= 0.65
+
+        if strong_audio_hit and v_prob < lower:
+            calibration.modality_conflict = True
+            w2v_note = f", wav2vec2={w2v_score:.4f}" if w2v_score is not None else ""
+            noisy_or = round(1.0 - (1.0 - v_prob) * (1.0 - a_prob), 4)
+            if c2pa_ai_gen:
+                calibration.escalation_reason = "modality_conflict_with_c2pa_ai_provenance"
+                gen_label = provenance.claim_generator or c2pa_ai_gen
+                signer_note = f" (signer: {provenance.signer})" if provenance.signer else ""
+                esc_conf = round(max(a_prob, (w2v_score or 0.0) * 0.90) * effective_damping, 4)
+                return VerdictSummary(
+                    label="likely_fake",
+                    confidence=min(1.0, esc_conf),
+                    band="fake_moderate",
+                    rationale=(
+                        f"MODALITY_CONFLICT + C2PA_AI_PROVENANCE: Strong audio detection "
+                        f"(audio_spectrogram={a_prob:.4f}{w2v_note}; noisy-OR={noisy_or:.4f}) "
+                        f"corroborated by independent C2PA AI-generator provenance "
+                        f"('{gen_label}'{signer_note}, status={provenance.status}). "
+                        f"Low video_face ({v_prob:.4f}) and linear fusion ({fused_prob:.4f}) "
+                        "did not override to likely_real."
+                    ),
+                    calibration=calibration,
+                )
+
+            calibration.escalation_reason = "modality_conflict_suspicious_audio"
+            return VerdictSummary(
+                label="inconclusive",
+                confidence=round(max(a_prob, w2v_score or 0.0) * 0.5 * effective_damping, 4),
+                band="inconclusive",
+                rationale=(
+                    f"MODALITY_CONFLICT (suspicious_audio): Strong audio signal "
+                    f"(audio_spectrogram={a_prob:.4f}{w2v_note}; noisy-OR={noisy_or:.4f}) "
+                    f"disagrees with low video_face ({v_prob:.4f}, linear fused={fused_prob:.4f}). "
+                    "Escalated out of likely_real to Unclear / Needs Review."
+                ),
+                calibration=calibration,
+            )
+
+        if strong_video_hit and a_prob < lower and fused_prob < lower:
+            calibration.modality_conflict = True
+            calibration.escalation_reason = "modality_conflict_suspicious_video"
+            return VerdictSummary(
+                label="inconclusive",
+                confidence=round(v_prob * 0.5 * effective_damping, 4),
+                band="inconclusive",
+                rationale=(
+                    f"MODALITY_CONFLICT (suspicious_video): Strong video_face signal ({v_prob:.4f}) "
+                    f"disagrees with low audio_spectrogram ({a_prob:.4f}, linear fused={fused_prob:.4f}). "
+                    "Escalated out of likely_real to Unclear / Needs Review."
+                ),
+                calibration=calibration,
+            )
+
+    # 6c. Independent C2PA AI-generator provenance escalation (without conflating with ML fused score)
+    if c2pa_ai_gen:
+        calibration.escalation_reason = "c2pa_ai_generator_provenance"
+        gen_label = provenance.claim_generator or c2pa_ai_gen
+        signer_note = f" (signer: {provenance.signer})" if provenance.signer else ""
+        return VerdictSummary(
+            label="likely_fake",
+            confidence=round(max(0.75, fused_prob) * effective_damping, 4),
+            band="fake_moderate",
+            rationale=(
+                f"C2PA_AI_PROVENANCE: C2PA Content Credentials explicitly identify AI generator "
+                f"'{gen_label}'{signer_note} (status={provenance.status}). "
+                f"Reported independently of raw ML fused score ({fused_prob:.4f})."
+            ),
+            calibration=calibration,
+        )
+
+    # 7. Calibrated decision bands when GPU / high-confidence detectors are active
     if lower <= fused_prob <= upper:
         return VerdictSummary(
             label="inconclusive",

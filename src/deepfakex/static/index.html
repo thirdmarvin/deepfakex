@@ -418,6 +418,16 @@
       <span id="qualityFloorMsg">Face detection or alignment degraded; verdict held as inconclusive instead of forcing a hard label.</span>
     </div>
 
+    <div id="provenanceBanner" class="error-banner" role="status">
+      <strong>C2PA AI-GENERATOR PROVENANCE:</strong>
+      <span id="provenanceBannerMsg"></span>
+    </div>
+
+    <div id="conflictBanner" class="quality-floor-banner" role="status">
+      <strong>MODALITY CONFLICT:</strong>
+      <span id="conflictBannerMsg"></span>
+    </div>
+
     <main class="studio-grid">
       <!-- LEFT: VIDEO EXAMINATION PLAYER -->
       <section class="panel">
@@ -501,6 +511,7 @@
             <div class="readout-row"><span class="readout-key">FACE DETECTOR</span><span id="roFace" class="readout-val">--</span></div>
             <div class="readout-row"><span class="readout-key">AUDIO ENSEMBLE</span><span id="roAudio" class="readout-val">--</span></div>
             <div class="readout-row"><span class="readout-key">LIP-SYNC COHERENCE</span><span id="roLip" class="readout-val">--</span></div>
+            <div class="readout-row"><span class="readout-key">C2PA PROVENANCE</span><span id="roProvenance" class="readout-val">--</span></div>
             <div class="readout-row"><span class="readout-key">MODEL INTEGRITY</span><span id="roIntegrity" class="readout-val">--</span></div>
           </div>
 
@@ -566,6 +577,10 @@
     const retryBtn = document.getElementById("retryBtn");
     const qualityFloorBanner = document.getElementById("qualityFloorBanner");
     const qualityFloorMsg = document.getElementById("qualityFloorMsg");
+    const provenanceBanner = document.getElementById("provenanceBanner");
+    const provenanceBannerMsg = document.getElementById("provenanceBannerMsg");
+    const conflictBanner = document.getElementById("conflictBanner");
+    const conflictBannerMsg = document.getElementById("conflictBannerMsg");
 
     const previewVideo = document.getElementById("previewVideo");
     const overlayCanvas = document.getElementById("overlayCanvas");
@@ -588,6 +603,7 @@
     const roFace = document.getElementById("roFace");
     const roAudio = document.getElementById("roAudio");
     const roLip = document.getElementById("roLip");
+    const roProvenance = document.getElementById("roProvenance");
     const roIntegrity = document.getElementById("roIntegrity");
 
     const exportReportBtn = document.getElementById("exportReportBtn");
@@ -865,6 +881,8 @@
       sessionPill.textContent = "LIVE FORENSIC SESSION // STANDBY";
       errorBanner.style.display = "none";
       qualityFloorBanner.style.display = "none";
+      provenanceBanner.style.display = "none";
+      conflictBanner.style.display = "none";
       verdictBox.style.display = "none";
       printableScorecard.style.display = "none";
       techDetails.classList.add("hidden");
@@ -877,6 +895,7 @@
       roFace.textContent = "--";
       roAudio.textContent = "--";
       roLip.textContent = "--";
+      roProvenance.textContent = "--";
       roIntegrity.textContent = "--";
     };
 
@@ -986,6 +1005,9 @@
           alignment_mode: vfm.alignment_mode || null
         },
         operating_cutoff: typeof cal.inconclusive_upper === "number" ? cal.inconclusive_upper : 0.55,
+        modality_conflict: Boolean(cal.modality_conflict),
+        escalation_reason: cal.escalation_reason || null,
+        c2pa_ai_generator: (dossier.provenance || {}).c2pa_ai_generator || null,
         clip_windows: clipWindows,
         verdict: {
           label: qf.triggered ? "inconclusive" : (v.label || "inconclusive"),
@@ -1129,6 +1151,8 @@
       }
       errorBanner.style.display = "none";
       qualityFloorBanner.style.display = "none";
+      provenanceBanner.style.display = "none";
+      conflictBanner.style.display = "none";
       verdictBox.style.display = "none";
       printableScorecard.style.display = "none";
       exportReportBtn.disabled = true;
@@ -1219,10 +1243,36 @@
         renderChart(report.clip_windows, vf.fake_probability, report.operating_cutoff);
         renderClipSegments(report.clip_windows, report.operating_cutoff);
 
-        roFace.textContent = `${vf.backend || "n/a"} (Weights: ${vfm.weights_loaded_keys ?? "n/a"}/${vfm.weights_total_keys ?? "n/a"})`;
-        roAudio.textContent = `${au.backend || "n/a"} // ${au.fake_probability ?? "n/a"}`;
+        const aum = au.metrics || {};
+        const w2vTxt = typeof aum.wav2vec2_score === "number" ? ` (w2v=${aum.wav2vec2_score}, xlsr=${aum.xlsr_sls_score ?? "n/a"})` : "";
+        roFace.textContent = `P=${vf.fake_probability ?? "n/a"} | ${vf.backend || "n/a"} (Weights: ${vfm.weights_loaded_keys ?? "n/a"}/${vfm.weights_total_keys ?? "n/a"})`;
+        roAudio.textContent = `P=${au.fake_probability ?? "n/a"}${w2vTxt} | ${au.backend || "n/a"}`;
         roLip.textContent = `${ls.status || "n/a"} // ${ls.fake_probability ?? "n/a"}`;
+
+        const prov = data.provenance || {};
+        if (prov.c2pa_present) {
+          const genPart = prov.claim_generator ? `generator="${prov.claim_generator}"` : "manifest present";
+          const signerPart = prov.signer ? `, signer="${prov.signer}"` : "";
+          roProvenance.textContent = `C2PA (${prov.status}): ${genPart}${signerPart}`;
+          if (prov.c2pa_ai_generator) {
+            provenanceBannerMsg.textContent =
+              `Claim generator "${prov.claim_generator || prov.c2pa_ai_generator}"` +
+              (prov.signer ? ` (Signer: ${prov.signer})` : "") +
+              ` [status=${prov.status}] — surfaced independently of raw ML scores.`;
+            provenanceBanner.style.display = "block";
+          }
+        } else {
+          roProvenance.textContent = `C2PA: ${prov.status || "missing"}`;
+        }
         roIntegrity.textContent = `${report.model_provenance.checkpoint || "local_cpu_baseline"} (${report.git_commit})`;
+
+        if (report.modality_conflict) {
+          conflictBannerMsg.textContent =
+            `video_face=${vf.fake_probability ?? "n/a"} vs audio_spectrogram=${au.fake_probability ?? "n/a"}${w2vTxt} ` +
+            `(linear fused=${report.verdict.fused_fake_probability ?? "n/a"}, cutoff=${report.operating_cutoff}, ` +
+            `rule=${report.escalation_reason || "modality_conflict"}) — prevented likely_real override.`;
+          conflictBanner.style.display = "block";
+        }
 
         if (qfTriggered) {
           qualityFloorMsg.textContent = report.verdict.rationale || "Face detection or alignment degraded; held as inconclusive.";

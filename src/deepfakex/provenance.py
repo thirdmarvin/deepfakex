@@ -37,6 +37,20 @@ REENCODER_HINTS = ("lavf", "handbrake", "ffmpeg", "x264", "libx264")
 C2PA_RAW_MARKERS = (b"c2pa", b"jumb", b"c2cl", b"c2cs")
 
 
+def detect_c2pa_ai_generator(
+    claim_generator: str | None,
+    signer: str | None = None,
+) -> str | None:
+    """Return matched AI generator keyword if C2PA claim_generator or signer names a known AI tool."""
+    blob = " ".join(part for part in (claim_generator or "", signer or "") if part).lower()
+    if not blob:
+        return None
+    for kw in AI_GENERATOR_KEYWORDS:
+        if kw in blob:
+            return kw
+    return None
+
+
 def is_c2pa_sdk_available() -> bool:
     return c2pa is not None
 
@@ -180,6 +194,18 @@ def inspect_provenance(file_path: Path, media: ContainerMetadata) -> ProvenanceS
             status = "invalid"
             notes = "C2PA manifest present but failed cryptographic or structural validation."
 
+        c2pa_ai_gen = detect_c2pa_ai_generator(
+            str(claim_generator) if claim_generator else None,
+            str(signer) if signer else None,
+        )
+        if c2pa_ai_gen:
+            metadata_flags.append("c2pa_ai_generator_detected")
+            notes = (
+                f"{notes} C2PA Content Credentials identify AI generator "
+                f"'{claim_generator or c2pa_ai_gen}'"
+                + (f" (signer: {signer})." if signer else ".")
+            )
+
         return ProvenanceSummary(
             status=status,
             c2pa_present=True,
@@ -190,6 +216,7 @@ def inspect_provenance(file_path: Path, media: ContainerMetadata) -> ProvenanceS
             validation_errors=val_errors,
             encoder_software=encoder_software,
             ai_generator_hints=ai_hints,
+            c2pa_ai_generator=c2pa_ai_gen,
             metadata_flags=metadata_flags,
             notes=notes,
         )

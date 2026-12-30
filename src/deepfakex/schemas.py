@@ -57,6 +57,7 @@ class ProvenanceSummary(BaseModel):
     validation_errors: list[str] = Field(default_factory=list)
     encoder_software: str | None = None
     ai_generator_hints: list[str] = Field(default_factory=list)
+    c2pa_ai_generator: str | None = None
     metadata_flags: list[str] = Field(default_factory=list)
     notes: str = ""
 
@@ -85,6 +86,8 @@ class CalibrationSummary(BaseModel):
     weights_used: dict[str, float] = Field(default_factory=dict)
     calibration_status: str = "CALIBRATION_PRELIMINARY_PRE_PHASE4"
     quality_floor_code: str | None = None
+    modality_conflict: bool = False
+    escalation_reason: str | None = None
 
 
 class VerdictSummary(BaseModel):

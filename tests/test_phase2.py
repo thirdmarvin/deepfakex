@@ -373,3 +373,99 @@ def test_silent_video_excludes_audio_from_fused_and_uses_055_cutoff() -> None:
     assert verdict.label == "likely_fake"
 
 
+def test_heygen_fake_mp4_regression_modality_conflict_and_c2pa_provenance() -> None:
+    """Regression test for HeyGen AI avatar + voice clip (`fake.mp4`, deepfakex_forensic_report_869578d96904.json).
+
+    Exact signals:
+    - video_face (modal_gpu:cuda:ftcn_tt): 0.0001 (windows: 0.0001, 0.0001, 0.0002)
+    - audio_spectrogram (modal_gpu:cuda:wav2vec2_xlsr_ensemble): 0.6718 (wav2vec2=0.8957, xlsr=0.0001)
+    - lip_sync (cpu_forensic_baseline): 0.50 (confidence=0.15)
+    - provenance (C2PA): c2pa_present=True, status='signed_untrusted', claim_generator='HeyGen',
+      signer='HeyGen Technology Inc.'
+    """
+    signals = [
+        DetectorSignal(
+            name="compression_quality",
+            status="ok",
+            backend="ffprobe_compression_analyzer",
+            confidence=1.0,
+            metrics={
+                "effective_quality_factor": 1.0,
+                "compression_degraded": False,
+                "video_stream_count": 1,
+                "audio_stream_count": 1,
+                "audio_codec": "aac",
+            },
+        ),
+        DetectorSignal(
+            name="video_face",
+            status="ok",
+            backend="modal_gpu:cuda:ftcn_tt",
+            fake_probability=0.0001,
+            confidence=0.85,
+            metrics={
+                "sampled_frames": 128,
+                "faces_detected": 128,
+                "clip_probs": [0.0001, 0.0001, 0.0002],
+                "alignment_mode": "yunet_clip_locked_5pt",
+            },
+        ),
+        DetectorSignal(
+            name="audio_spectrogram",
+            status="ok",
+            backend="modal_gpu:cuda:wav2vec2_xlsr_ensemble",
+            fake_probability=0.6718,
+            confidence=0.85,
+            metrics={
+                "wav2vec2_score": 0.8957,
+                "xlsr_sls_score": 0.0001,
+                "primary_weight": 0.75,
+            },
+        ),
+        DetectorSignal(
+            name="lip_sync",
+            status="ok",
+            backend="cpu_forensic_baseline",
+            fake_probability=0.50,
+            confidence=0.15,
+            metrics={"av_energy_correlation": 0.0237},
+        ),
+    ]
+
+    # 1. With HeyGen C2PA provenance: MUST escalate to likely_fake (NOT likely_real)
+    #    while preserving the raw ML fused score transparently.
+    heygen_prov = ProvenanceSummary(
+        status="signed_untrusted",
+        c2pa_present=True,
+        c2pa_sdk_available=True,
+        claim_generator="HeyGen",
+        signer="HeyGen Technology Inc.",
+        c2pa_ai_generator="heygen",
+        metadata_flags=[
+            "camera_and_timestamp_metadata_absent",
+            "reencoded_by_transcoder",
+            "c2pa_ai_generator_detected",
+        ],
+    )
+    verdict_c2pa = calibrate_verdict(heygen_prov, signals)
+    assert verdict_c2pa.label == "likely_fake"
+    assert verdict_c2pa.band == "fake_moderate"
+    assert verdict_c2pa.calibration.inconclusive_upper == 0.55
+    assert verdict_c2pa.calibration.modality_conflict is True
+    assert verdict_c2pa.calibration.escalation_reason == "modality_conflict_with_c2pa_ai_provenance"
+    # Raw ML fused score (~0.2816) is NOT overwritten/conflated with provenance
+    assert verdict_c2pa.calibration.fused_fake_probability is not None
+    assert verdict_c2pa.calibration.fused_fake_probability < 0.35
+    assert "HeyGen" in verdict_c2pa.rationale
+    assert "0.8957" in verdict_c2pa.rationale
+
+    # 2. Same ML signals WITHOUT C2PA: MUST escalate out of likely_real to inconclusive (suspicious_audio)
+    no_c2pa_prov = ProvenanceSummary(status="missing", c2pa_present=False)
+    verdict_no_c2pa = calibrate_verdict(no_c2pa_prov, signals)
+    assert verdict_no_c2pa.label == "inconclusive"
+    assert verdict_no_c2pa.band == "inconclusive"
+    assert verdict_no_c2pa.calibration.modality_conflict is True
+    assert verdict_no_c2pa.calibration.escalation_reason == "modality_conflict_suspicious_audio"
+    assert "MODALITY_CONFLICT" in verdict_no_c2pa.rationale
+
+

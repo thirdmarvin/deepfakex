@@ -30,6 +30,9 @@ def test_root_serves_standalone_html_ui() -> None:
     assert "weights_loaded_keys" in html
     assert "weights_total_keys" in html
     assert "operating_cutoff" in html
+    assert "C2PA AI-GENERATOR PROVENANCE" in html
+    assert "MODALITY CONFLICT" in html
+    assert "modality_conflict" in html
     # Zero external CDN scripts or telemetry
     assert "https://" not in html
     assert "http://" not in html
