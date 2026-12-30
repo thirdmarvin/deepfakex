@@ -305,3 +305,63 @@ def test_balanced_200_expansion_and_subfolder_collision_safety(tmp_path: Path) -
 
     assert find_existing_json(runs_dir, "fake", "000_003.mp4", "aaa111112222", "FaceForensics++_C23/Deepfakes/000_003.mp4") == df_json
     assert find_existing_json(runs_dir, "fake", "000_003.mp4", "bbb999998888", "FaceForensics++_C23/FaceSwap/000_003.mp4") is None
+
+
+def test_pull_ff_c23_original_fallback_and_download_staging(tmp_path: Path, monkeypatch) -> None:
+    import zipfile
+    import pull_ff_c23_200 as pull_mod
+
+    # 1. When remote listing only returns fake folders (pagination truncated before `original/`),
+    #    fallback generates unseen `FaceForensics++_C23/original/{i:03d}.mp4` paths.
+    fake_only_remote = [
+        f"FaceForensics++_C23/{gen}/{i:03d}_{i+1:03d}.mp4"
+        for gen in pull_mod.FAKE_GENERATORS
+        for i in range(20)
+    ]
+    existing_real = {f"{i:03d}.mp4" for i in range(49)}
+    plan = pull_mod.select_balanced_expansion(
+        remote_files=fake_only_remote,
+        existing_real_names=existing_real,
+        existing_fake_names=set(),
+        add_real=51,
+        add_fake=56,
+    )
+    assert len(plan["real"]) == 51
+    assert plan["real_fallback_used"] is True
+    assert plan["real"][0] == "FaceForensics++_C23/original/049.mp4"
+    assert plan["real"][-1] == "FaceForensics++_C23/original/099.mp4"
+
+    # 2. download_single_kaggle_file handles nested, zipped, and flat Kaggle CLI outputs cleanly
+    for mode, rel in (
+        ("nested", "FaceForensics++_C23/Deepfakes/002_006.mp4"),
+        ("zipped", "FaceForensics++_C23/Face2Face/003_007.mp4"),
+        ("flat", "FaceForensics++_C23/FaceSwap/004_008.mp4"),
+    ):
+        dest_root = tmp_path / mode
+
+        def _fake_run(cmd, **_kwargs):
+            stage = Path(cmd[cmd.index("-p") + 1])
+            fname = Path(rel).name
+            if mode == "nested":
+                nested_file = stage / rel
+                nested_file.parent.mkdir(parents=True, exist_ok=True)
+                nested_file.write_bytes(b"fake-mp4-bytes-nested")
+            elif mode == "zipped":
+                zp = stage / f"{fname}.zip"
+                with zipfile.ZipFile(zp, "w") as zf:
+                    zf.writestr(fname, b"fake-mp4-bytes-zipped")
+            else:
+                (stage / fname).write_bytes(b"fake-mp4-bytes-flat")
+
+            class _Proc:
+                returncode = 0
+                stdout = ""
+                stderr = ""
+
+            return _Proc()
+
+        monkeypatch.setattr(pull_mod.subprocess, "run", _fake_run)
+        out_path = pull_mod.download_single_kaggle_file("kaggle", "xdxd003/ff-c23", rel, dest_root)
+        assert out_path == dest_root / rel
+        assert out_path.is_file()
+        assert out_path.stat().st_size > 0

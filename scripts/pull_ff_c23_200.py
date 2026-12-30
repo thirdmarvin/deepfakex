@@ -25,6 +25,7 @@ import io
 import shutil
 import subprocess
 import sys
+import tempfile
 import zipfile
 from collections import defaultdict
 from pathlib import Path
@@ -38,15 +39,19 @@ from validate_calibration_45 import VIDEO_EXTENSIONS, is_excluded_path  # noqa: 
 
 DEFAULT_DATASET = "xdxd003/ff-c23"
 FAKE_GENERATORS = ("Deepfakes", "Face2Face", "FaceSwap", "NeuralTextures")
-REAL_FOLDER_TOKEN = "original"
+REAL_FOLDER_TOKENS = ("original", "original_sequences", "real", "actors")
 
 
-def list_kaggle_dataset_files(dataset: str, kaggle_bin: str) -> list[str]:
+def list_kaggle_dataset_files(
+    dataset: str,
+    kaggle_bin: str,
+    max_pages: int = 120,
+) -> list[str]:
     """List remote file paths in a Kaggle dataset using `kaggle datasets files --csv`."""
     all_names: list[str] = []
     page_token: str | None = None
 
-    for _ in range(30):
+    for _ in range(max_pages):
         cmd = [kaggle_bin, "datasets", "files", dataset, "--csv", "--page-size", "200"]
         if page_token:
             cmd.extend(["--page-token", page_token])
@@ -79,6 +84,15 @@ def list_kaggle_dataset_files(dataset: str, kaggle_bin: str) -> list[str]:
     return sorted(set(all_names))
 
 
+def _infer_ff_root_prefix(remote_files: list[str]) -> str:
+    """Infer root prefix like `FaceForensics++_C23` from listed remote paths."""
+    for rel in remote_files:
+        parts = rel.split("/")
+        if len(parts) >= 3:
+            return parts[0]
+    return "FaceForensics++_C23"
+
+
 def select_balanced_expansion(
     remote_files: list[str],
     existing_real_names: set[str],
@@ -86,6 +100,7 @@ def select_balanced_expansion(
     add_real: int = 51,
     add_fake: int = 56,
     fake_generators: tuple[str, ...] = FAKE_GENERATORS,
+    allow_ff_original_fallback: bool = True,
 ) -> dict[str, Any]:
     """Pick +add_real from `original` and +add_fake spread evenly across the 4 FF++ generators."""
     real_candidates: list[str] = []
@@ -98,16 +113,33 @@ def select_balanced_expansion(
         fname = parts[-1].lower()
         lower_parts = [p.lower() for p in parts[:-1]]
 
-        if REAL_FOLDER_TOKEN in lower_parts:
-            if fname not in existing_real_names:
+        if any(tok in lower_parts for tok in REAL_FOLDER_TOKENS):
+            if fname not in existing_real_names and rel.lower() not in existing_real_names:
                 real_candidates.append(rel)
             continue
 
         for gen in fake_generators:
             if gen.lower() in lower_parts:
-                # Avoid pulling a clip whose exact (gen, filename) or flattened filename already exists
                 if fname not in existing_fake_names and f"{gen.lower()}/{fname}" not in existing_fake_names:
                     fake_by_gen[gen].append(rel)
+                break
+
+    # Fallback: in xdxd003/ff-c23, lowercase `original/` sorts after uppercase manipulation folders
+    # (6,000+ files in). If Kaggle API pagination stops before `original/`, generate standard
+    # FF++ original clip paths (`000.mp4`..`999.mp4`) skipping already-present real filenames.
+    real_fallback_used = False
+    if len(real_candidates) < add_real and allow_ff_original_fallback:
+        prefix = _infer_ff_root_prefix(remote_files)
+        seen_real = set(real_candidates)
+        for idx in range(1000):
+            fname = f"{idx:03d}.mp4"
+            rel = f"{prefix}/original/{fname}"
+            if fname.lower() in existing_real_names or rel.lower() in existing_real_names or rel in seen_real:
+                continue
+            real_candidates.append(rel)
+            seen_real.add(rel)
+            real_fallback_used = True
+            if len(real_candidates) >= add_real:
                 break
 
     selected_real = real_candidates[:add_real]
@@ -125,7 +157,6 @@ def select_balanced_expansion(
             selected_fake.append((gen, rel))
             used_rel.add(rel)
 
-    # Top up if any generator had fewer available candidates than quota
     if len(selected_fake) < add_fake:
         for gen in fake_generators:
             for rel in fake_by_gen[gen]:
@@ -139,8 +170,35 @@ def select_balanced_expansion(
         "real": selected_real,
         "fake": selected_fake,
         "real_available": len(real_candidates),
+        "real_fallback_used": real_fallback_used,
         "fake_available_by_gen": {g: len(fake_by_gen[g]) for g in fake_generators},
     }
+
+
+def _locate_downloaded_video(stage_dir: Path, expected_filename: str) -> Path | None:
+    """Extract any .zip archives in stage_dir and locate the downloaded video file."""
+    # Extract any zip files Kaggle CLI may have created (flat or nested)
+    for zp in list(stage_dir.rglob("*.zip")):
+        if zp.is_file() and zp.stat().st_size > 0:
+            with zipfile.ZipFile(zp, "r") as zf:
+                zf.extractall(zp.parent)
+            zp.unlink(missing_ok=True)
+
+    # 1. Exact filename match (case-insensitive) anywhere under stage_dir
+    expected_lower = expected_filename.lower()
+    for p in sorted(stage_dir.rglob("*")):
+        if p.is_file() and p.stat().st_size > 0 and p.name.lower() == expected_lower:
+            return p
+
+    # 2. Fallback: single non-empty video file anywhere under stage_dir
+    video_files = [
+        p
+        for p in sorted(stage_dir.rglob("*"))
+        if p.is_file() and p.stat().st_size > 0 and p.suffix.lower() in VIDEO_EXTENSIONS
+    ]
+    if len(video_files) == 1:
+        return video_files[0]
+    return None
 
 
 def download_single_kaggle_file(
@@ -149,39 +207,44 @@ def download_single_kaggle_file(
     remote_rel_path: str,
     dest_root: Path,
 ) -> Path:
-    """Download one file from Kaggle preserving its subfolder path under `dest_root`."""
+    """Download one file from Kaggle into a staging dir and move it cleanly to `dest_root / remote_rel_path`."""
     rel_p = Path(remote_rel_path)
-    target_dir = dest_root / rel_p.parent
-    target_dir.mkdir(parents=True, exist_ok=True)
-    final_path = target_dir / rel_p.name
+    final_path = dest_root / rel_p
+    final_path.parent.mkdir(parents=True, exist_ok=True)
     if final_path.is_file() and final_path.stat().st_size > 0:
         return final_path
 
-    cmd = [
-        kaggle_bin,
-        "datasets",
-        "download",
-        dataset,
-        "-f",
-        remote_rel_path,
-        "-p",
-        str(target_dir),
-        "--force",
-    ]
-    proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
-    if proc.returncode != 0:
-        raise RuntimeError(f"Failed downloading {remote_rel_path}: {(proc.stderr or proc.stdout).strip()}")
+    stage_dir = Path(tempfile.mkdtemp(prefix="kaggle_dl_", dir=str(final_path.parent)))
+    try:
+        cmd = [
+            kaggle_bin,
+            "datasets",
+            "download",
+            dataset,
+            "-f",
+            remote_rel_path,
+            "-p",
+            str(stage_dir),
+            "--force",
+        ]
+        proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+        if proc.returncode != 0:
+            raise RuntimeError(
+                f"Failed downloading {remote_rel_path}: {(proc.stderr or proc.stdout).strip()}"
+            )
 
-    # Kaggle CLI sometimes wraps single-file downloads as `<filename>.zip`
-    zip_path = target_dir / f"{rel_p.name}.zip"
-    if zip_path.is_file():
-        with zipfile.ZipFile(zip_path, "r") as zf:
-            zf.extractall(target_dir)
-        zip_path.unlink(missing_ok=True)
+        found = _locate_downloaded_video(stage_dir, rel_p.name)
+        if found is None:
+            actual = [str(p.relative_to(stage_dir)) for p in stage_dir.rglob("*") if p.is_file()]
+            raise FileNotFoundError(
+                f"Expected downloaded clip '{rel_p.name}' not found for '{remote_rel_path}'. "
+                f"Kaggle wrote: {actual}"
+            )
 
-    if not final_path.is_file():
-        raise FileNotFoundError(f"Expected downloaded clip not found at {final_path}")
-    return final_path
+        shutil.move(str(found), str(final_path))
+        return final_path
+    finally:
+        shutil.rmtree(stage_dir, ignore_errors=True)
 
 
 def _collect_existing_names(bucket_dir: Path) -> tuple[int, set[str]]:
@@ -235,8 +298,9 @@ def main(argv: list[str] | None = None) -> int:
     for gen, _ in plan["fake"]:
         gen_counts[gen] += 1
 
+    fb_note = " [ff++ original/000..999 fallback]" if plan["real_fallback_used"] else ""
     print(
-        f"Planned additions: +{len(plan['real'])} real (avail={plan['real_available']}), "
+        f"Planned additions: +{len(plan['real'])} real (avail={plan['real_available']}{fb_note}), "
         f"+{len(plan['fake'])} fake ({dict(gen_counts)})"
     )
     if args.dry_run:
