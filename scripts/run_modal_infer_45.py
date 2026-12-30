@@ -1,0 +1,419 @@
+#!/usr/bin/env python3
+"""Resumable Modal GPU /infer batch runner for validated calibration_45 clips.
+
+Reads `valid_for_infer=True` rows from `outputs/runs/calibration_45_validation.csv`,
+skips clips that already have a valid non-empty JSON response in `outputs/runs/`,
+and uploads remaining clips to the Modal GPU `/infer` endpoint.
+
+Usage:
+    # Preview what would be uploaded vs skipped (zero network calls)
+    python scripts/run_modal_infer_45.py --dry-run
+
+    # Smoke-test 2 clips first
+    python scripts/run_modal_infer_45.py --limit 2
+
+    # Run full resumable batch
+    python scripts/run_modal_infer_45.py
+"""
+
+from __future__ import annotations
+
+import argparse
+import csv
+import json
+import mimetypes
+import os
+import re
+import sys
+import time
+from pathlib import Path
+from typing import Any
+
+import httpx
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+DEFAULT_MODAL_INFER_URL = "https://thirdmarvin--deepfakex-gpu-worker-fastapi-app.us-east.modal.run/infer"
+
+SUMMARY_COLUMNS = [
+    "index",
+    "filename",
+    "relative_path",
+    "sha256",
+    "label",
+    "status",
+    "output_json",
+    "video_face",
+    "audio_spectrogram",
+    "lip_sync",
+    "elapsed_sec",
+    "error",
+]
+
+
+def _parse_bool(value: Any) -> bool:
+    return str(value).strip().lower() in {"true", "1", "yes", "y"}
+
+
+def sanitize_stem(name: str, max_len: int = 48) -> str:
+    """Create a filesystem-safe stem for deterministic JSON output filenames."""
+    stem = Path(name).stem
+    cleaned = re.sub(r"[^A-Za-z0-9._-]+", "_", stem).strip("._-")
+    return (cleaned or "clip")[:max_len]
+
+
+def default_output_path(outputs_dir: Path, filename: str, sha256: str) -> Path:
+    """Deterministic output path for a clip inside outputs/runs/."""
+    safe = sanitize_stem(filename)
+    sha12 = (sha256 or "nohash")[:12]
+    return outputs_dir / f"modal_infer_45_{safe}_{sha12}.json"
+
+
+def is_valid_non_empty_json(path: Path) -> bool:
+    """Return True if `path` exists, is non-empty, and parses as a non-empty JSON dict."""
+    if not path.is_file() or path.stat().st_size == 0:
+        return False
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return isinstance(data, dict) and bool(data)
+    except Exception:
+        return False
+
+
+def find_existing_json(outputs_dir: Path, filename: str, sha256: str) -> Path | None:
+    """Check deterministic path first, then any non-empty modal_infer_*<sha12>*.json in outputs_dir."""
+    target = default_output_path(outputs_dir, filename, sha256)
+    if is_valid_non_empty_json(target):
+        return target
+
+    if sha256 and len(sha256) >= 12 and outputs_dir.is_dir():
+        sha12 = sha256[:12]
+        for candidate in sorted(outputs_dir.glob(f"modal_infer_*{sha12}*.json")):
+            if is_valid_non_empty_json(candidate):
+                return candidate
+    return None
+
+
+def resolve_clip_path(row: dict[str, str], batch_dir: Path) -> Path:
+    """Resolve clip path from validation CSV row (`abs_path` or `batch_dir / relative_path`)."""
+    abs_raw = (row.get("abs_path") or "").strip()
+    if abs_raw:
+        p = Path(abs_raw)
+        if p.is_file():
+            return p
+    rel_raw = (row.get("relative_path") or "").strip()
+    if rel_raw:
+        p = batch_dir / rel_raw
+        if p.is_file():
+            return p
+    return Path(abs_raw or rel_raw)
+
+
+def _extract_signal_scores(payload: dict[str, Any]) -> tuple[Any, Any, Any]:
+    sigs = {s.get("name"): s for s in (payload.get("signals") or []) if isinstance(s, dict)}
+    vf = (sigs.get("video_face") or {}).get("fake_probability")
+    au = (sigs.get("audio_spectrogram") or {}).get("fake_probability")
+    ls = (sigs.get("lip_sync") or {}).get("fake_probability")
+    return vf, au, ls
+
+
+def _write_json_atomic(target: Path, payload: dict[str, Any]) -> None:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = target.with_suffix(target.suffix + ".tmp")
+    tmp_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    os.replace(tmp_path, target)
+
+
+def _write_summary_csv(summary_csv: Path, rows: list[dict[str, Any]]) -> None:
+    summary_csv.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = summary_csv.with_suffix(summary_csv.suffix + ".tmp")
+    with tmp_path.open("w", encoding="utf-8", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=SUMMARY_COLUMNS)
+        writer.writeheader()
+        writer.writerows(rows)
+    os.replace(tmp_path, summary_csv)
+
+
+def post_clip_to_modal(
+    client: httpx.Client,
+    endpoint: str,
+    clip_path: Path,
+    retries: int = 2,
+    retry_delay_sec: float = 3.0,
+) -> dict[str, Any]:
+    """Upload a single clip to Modal /infer with retries on transient HTTP/network failures."""
+    mime_type = mimetypes.guess_type(clip_path.name)[0] or "application/octet-stream"
+    last_error: Exception | None = None
+
+    for attempt in range(1, retries + 2):
+        try:
+            with clip_path.open("rb") as handle:
+                files = {"file": (clip_path.name, handle, mime_type)}
+                resp = client.post(endpoint, files=files)
+            if resp.status_code == 200:
+                payload = resp.json()
+                if not isinstance(payload, dict) or not payload:
+                    raise RuntimeError("Modal /infer returned empty or non-object JSON payload.")
+                return payload
+            snippet = resp.text[:240].replace("\n", " ")
+            raise RuntimeError(f"HTTP {resp.status_code}: {snippet}")
+        except Exception as exc:
+            last_error = exc
+            if attempt <= retries:
+                time.sleep(retry_delay_sec * attempt)
+                continue
+            break
+
+    raise RuntimeError(f"Failed after {retries + 1} attempt(s): {last_error}")
+
+
+def run_modal_batch(
+    validation_csv: Path,
+    outputs_dir: Path,
+    endpoint: str = DEFAULT_MODAL_INFER_URL,
+    batch_dir: Path | None = None,
+    timeout_sec: float = 240.0,
+    retries: int = 2,
+    limit: int | None = None,
+    dry_run: bool = False,
+    overwrite: bool = False,
+    client: httpx.Client | None = None,
+) -> dict[str, Any]:
+    """Run resumable Modal /infer uploads for all `valid_for_infer=True` clips."""
+    if not validation_csv.is_file():
+        raise FileNotFoundError(
+            f"Validation CSV not found: {validation_csv}. Run scripts/validate_calibration_45.py first."
+        )
+
+    resolved_batch_dir = batch_dir or (REPO_ROOT / "samples" / "calibration" / "batch_45")
+    with validation_csv.open("r", encoding="utf-8-sig", newline="") as handle:
+        all_rows = list(csv.DictReader(handle))
+
+    valid_rows = [r for r in all_rows if _parse_bool(r.get("valid_for_infer"))]
+    if limit is not None and limit >= 0:
+        valid_rows = valid_rows[:limit]
+
+    outputs_dir.mkdir(parents=True, exist_ok=True)
+    summary_csv = outputs_dir / "modal_infer_45_summary.csv"
+    summary_rows: list[dict[str, Any]] = []
+
+    skipped = 0
+    uploaded = 0
+    failed = 0
+    dry_run_pending = 0
+
+    owns_client = client is None and not dry_run
+    active_client = client
+    if owns_client:
+        active_client = httpx.Client(
+            timeout=httpx.Timeout(connect=30.0, read=timeout_sec, write=120.0, pool=30.0)
+        )
+
+    try:
+        for row in valid_rows:
+            filename = row.get("filename", "")
+            rel_path = row.get("relative_path", "")
+            sha256 = row.get("sha256", "")
+            label = row.get("label", "unknown")
+            idx = row.get("index", "")
+
+            existing = None if overwrite else find_existing_json(outputs_dir, filename, sha256)
+            if existing is not None:
+                skipped += 1
+                payload = json.loads(existing.read_text(encoding="utf-8"))
+                vf, au, ls = _extract_signal_scores(payload)
+                print(f"[SKIP] {filename} -> already exists: {existing.name} (face={vf}, audio={au})")
+                summary_rows.append(
+                    {
+                        "index": idx,
+                        "filename": filename,
+                        "relative_path": rel_path,
+                        "sha256": sha256,
+                        "label": label,
+                        "status": "skipped_existing",
+                        "output_json": str(existing),
+                        "video_face": vf,
+                        "audio_spectrogram": au,
+                        "lip_sync": ls,
+                        "elapsed_sec": 0.0,
+                        "error": "",
+                    }
+                )
+                continue
+
+            clip_path = resolve_clip_path(row, resolved_batch_dir)
+            target_json = default_output_path(outputs_dir, filename, sha256)
+
+            if dry_run:
+                dry_run_pending += 1
+                exists_flag = clip_path.is_file()
+                print(f"[DRY-RUN] would upload {filename} (exists={exists_flag}) -> {target_json.name}")
+                summary_rows.append(
+                    {
+                        "index": idx,
+                        "filename": filename,
+                        "relative_path": rel_path,
+                        "sha256": sha256,
+                        "label": label,
+                        "status": "dry_run_pending",
+                        "output_json": str(target_json),
+                        "video_face": "",
+                        "audio_spectrogram": "",
+                        "lip_sync": "",
+                        "elapsed_sec": 0.0,
+                        "error": "" if exists_flag else f"missing_file:{clip_path}",
+                    }
+                )
+                continue
+
+            if not clip_path.is_file():
+                failed += 1
+                err_msg = f"Clip file missing on disk: {clip_path}"
+                print(f"[FAIL] {filename} -> {err_msg}")
+                summary_rows.append(
+                    {
+                        "index": idx,
+                        "filename": filename,
+                        "relative_path": rel_path,
+                        "sha256": sha256,
+                        "label": label,
+                        "status": "failed",
+                        "output_json": "",
+                        "video_face": "",
+                        "audio_spectrogram": "",
+                        "lip_sync": "",
+                        "elapsed_sec": 0.0,
+                        "error": err_msg,
+                    }
+                )
+                _write_summary_csv(summary_csv, summary_rows)
+                continue
+
+            t0 = time.perf_counter()
+            try:
+                assert active_client is not None
+                payload = post_clip_to_modal(
+                    client=active_client,
+                    endpoint=endpoint,
+                    clip_path=clip_path,
+                    retries=retries,
+                )
+                elapsed = round(time.perf_counter() - t0, 2)
+                _write_json_atomic(target_json, payload)
+                vf, au, ls = _extract_signal_scores(payload)
+                uploaded += 1
+                print(
+                    f"[OK]   {filename} ({elapsed:.2f}s) -> {target_json.name} "
+                    f"(face={vf}, audio={au}, lip={ls})"
+                )
+                summary_rows.append(
+                    {
+                        "index": idx,
+                        "filename": filename,
+                        "relative_path": rel_path,
+                        "sha256": sha256,
+                        "label": label,
+                        "status": "ok",
+                        "output_json": str(target_json),
+                        "video_face": vf,
+                        "audio_spectrogram": au,
+                        "lip_sync": ls,
+                        "elapsed_sec": elapsed,
+                        "error": "",
+                    }
+                )
+            except Exception as exc:
+                elapsed = round(time.perf_counter() - t0, 2)
+                failed += 1
+                err_msg = str(exc)
+                print(f"[FAIL] {filename} ({elapsed:.2f}s) -> {err_msg}")
+                summary_rows.append(
+                    {
+                        "index": idx,
+                        "filename": filename,
+                        "relative_path": rel_path,
+                        "sha256": sha256,
+                        "label": label,
+                        "status": "failed",
+                        "output_json": "",
+                        "video_face": "",
+                        "audio_spectrogram": "",
+                        "lip_sync": "",
+                        "elapsed_sec": elapsed,
+                        "error": err_msg,
+                    }
+                )
+            _write_summary_csv(summary_csv, summary_rows)
+    finally:
+        if owns_client and active_client is not None:
+            active_client.close()
+
+    if not dry_run:
+        _write_summary_csv(summary_csv, summary_rows)
+
+    result = {
+        "validation_csv": str(validation_csv),
+        "outputs_dir": str(outputs_dir),
+        "summary_csv": str(summary_csv),
+        "endpoint": endpoint,
+        "valid_rows_considered": len(valid_rows),
+        "skipped_existing": skipped,
+        "uploaded_ok": uploaded,
+        "failed": failed,
+        "dry_run_pending": dry_run_pending,
+        "dry_run": dry_run,
+    }
+    print(
+        f"\n=== Modal Batch-45 Summary ===\n"
+        f"Considered={result['valid_rows_considered']} | Skipped={skipped} | "
+        f"Uploaded OK={uploaded} | Failed={failed} | Dry-run pending={dry_run_pending}"
+    )
+    return result
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        description="Resumable Modal GPU /infer runner for validated calibration_45 clips."
+    )
+    parser.add_argument(
+        "--validation-csv",
+        type=Path,
+        default=REPO_ROOT / "outputs" / "runs" / "calibration_45_validation.csv",
+    )
+    parser.add_argument(
+        "--outputs-dir",
+        type=Path,
+        default=REPO_ROOT / "outputs" / "runs",
+    )
+    parser.add_argument(
+        "--batch-dir",
+        type=Path,
+        default=REPO_ROOT / "samples" / "calibration" / "batch_45",
+    )
+    parser.add_argument(
+        "--endpoint",
+        type=str,
+        default=DEFAULT_MODAL_INFER_URL,
+    )
+    parser.add_argument("--timeout", type=float, default=240.0)
+    parser.add_argument("--retries", type=int, default=2)
+    parser.add_argument("--limit", type=int, default=None)
+    parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--overwrite", action="store_true")
+    args = parser.parse_args(argv)
+
+    res = run_modal_batch(
+        validation_csv=args.validation_csv,
+        outputs_dir=args.outputs_dir,
+        endpoint=args.endpoint,
+        batch_dir=args.batch_dir,
+        timeout_sec=args.timeout,
+        retries=args.retries,
+        limit=args.limit,
+        dry_run=args.dry_run,
+        overwrite=args.overwrite,
+    )
+    return 0 if res["failed"] == 0 else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
