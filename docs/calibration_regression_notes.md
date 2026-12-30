@@ -42,3 +42,26 @@
   - **Primary Operating Cutoff:** `0.55` (`BASE_INCONCLUSIVE_UPPER = 0.55`, review band `[0.35, 0.55]`) alongside the three-band UI readout (`< 0.35` likely real, `0.35–0.55` review/uncertain, `>= 0.55` likely fake).
   - **Silent-Video Fusion Fix:** `audio_spectrogram` (and neutral `lip_sync`) are excluded from `fused_fake_probability` whenever `audio_stream_count == 0` or `audio_spectrogram` is missing/`None`.
   - **Phase 4 Isolation:** `DeepFake-Eval-2024` held-out evaluation runs exclusively in `outputs/runs/phase4/` without overwriting calibration JSONs; `HunterShield` remains strictly isolated.
+
+---
+
+## Case Study 2: HeyGen Mobile Demo — True-Positive Escalation (`2026-12-30`)
+
+- **Ground Truth:** `FAKE` (HeyGen AI avatar + synthetic voice clip with visible HeyGen watermark; C2PA manifest stripped/missing on mobile upload).
+- **Endpoint Tested:** `deepfakex-web` (`p.us-east.modal.run`) → `deepfakex-gpu-worker` (live Modal GPU).
+- **Pipeline Telemetry:** `25.00 FPS`, `128` sampled frames, `yunet_clip_locked_5pt` (`128/128` faces detected).
+
+### Recorded Signals & Verdict
+- **`video_face` (`modal_gpu:cuda:ftcn_tt` / FTCN I3D8x8):** `0.0001` (`0.000` across clips 1/3–3/3; temporally smooth studio avatar).
+- **`audio_spectrogram` (`modal_gpu:cuda:wav2vec2_xlsr_ensemble`):** `0.6836` (`wav2vec2 = 0.9114`, `xlsr = 0.0001`).
+- **`lip_sync` (`cpu_forensic_baseline`):** `ok // 0.50`.
+- **`provenance` (C2PA):** `missing` (stripped on mobile re-export; visible HeyGen watermark present in video frames).
+- **Raw Linear Fused Score:** `0.2861` (`< 0.55` locked operating cutoff — preserved untouched in `calibration.fused_fake_probability`).
+- **Final Verdict:** **`likely_fake` (`fake_moderate`)** via **`MODALITY_CONFLICT (strict_no_c2pa_fake)`** — **True Positive**.
+
+### Post-Phase 4 Audio-Calibration Review Flag
+- **Severe Sub-Model Split (`wav2vec2 = 0.9114` vs. `xlsr = 0.0001`):**
+  - `garystafford/wav2vec2-deepfake-voice-detector` strongly detected the HeyGen synthetic voice (`0.9114`), whereas `SpeechAntiSpoofingBenchmarks/XLSR-SLS` scored it near zero (`0.0001`).
+  - Under the current `0.75 / 0.25` linear ensemble, `XLSR-SLS = 0.0001` pulled the combined audio score down to `0.6836` (below the `0.75` strict-ensemble threshold), so escalation succeeded specifically via the `wav2vec2 >= 0.90` clause.
+  - **Action Item (Post-Phase 4):** Audit `XLSR-SLS` misses on modern commercial neural TTS / avatar voices (HeyGen, ElevenLabs, etc.) before revisiting ensemble weights (`0.75 / 0.25`) or adding a max/noisy-OR audio fusion option, while keeping `0.00` mobile/WhatsApp FPR verified.
+
