@@ -79,7 +79,7 @@ class DetectorSignal(BaseModel):
 class CalibrationSummary(BaseModel):
     fused_fake_probability: float | None = Field(default=None, ge=0.0, le=1.0)
     inconclusive_lower: float = 0.35
-    inconclusive_upper: float = 0.65
+    inconclusive_upper: float = 0.55
     effective_quality_factor: float = Field(default=1.0, ge=0.0, le=1.0)
     compression_degraded: bool = False
     weights_used: dict[str, float] = Field(default_factory=dict)

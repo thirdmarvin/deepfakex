@@ -25,6 +25,10 @@ outputs/*
 !outputs/runs/
 outputs/runs/*
 !outputs/runs/.gitkeep
+!outputs/runs/calibration_metrics_report.json
+!outputs/runs/phase4/
+outputs/runs/phase4/*
+!outputs/runs/phase4/.gitkeep
 
 # Environment secrets
 .env

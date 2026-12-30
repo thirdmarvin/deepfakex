@@ -820,6 +820,18 @@
     );
     dropzone.addEventListener("drop", e => setFile(e.dataTransfer.files[0]));
 
+    function syncPlaybackControls() {
+      const hasVideo = previewVideo.style.display === "block" && Boolean(previewVideo.getAttribute("src"));
+      frameScrubber.disabled = !hasVideo;
+      playPauseBtn.disabled = !hasVideo;
+      stepFrameBtn.disabled = !hasVideo;
+      playPauseBtn.textContent = (!hasVideo || previewVideo.paused) ? "Play / Pause" : "Pause";
+    }
+
+    previewVideo.addEventListener("play", syncPlaybackControls);
+    previewVideo.addEventListener("pause", syncPlaybackControls);
+    previewVideo.addEventListener("ended", syncPlaybackControls);
+
     frameScrubber.oninput = () => {
       if (previewVideo.duration) {
         previewVideo.currentTime = (Number(frameScrubber.value) / 1000) * previewVideo.duration;
@@ -827,19 +839,28 @@
       }
     };
     playPauseBtn.onclick = () => {
-      if (previewVideo.paused) previewVideo.play();
-      else previewVideo.pause();
+      if (previewVideo.style.display !== "block") return;
+      if (previewVideo.paused) {
+        previewVideo.play().catch(() => {});
+      } else {
+        previewVideo.pause();
+      }
+      syncPlaybackControls();
     };
     stepFrameBtn.onclick = () => {
+      if (previewVideo.style.display !== "block") return;
       previewVideo.pause();
       previewVideo.currentTime = Math.min(previewVideo.duration || 0, (previewVideo.currentTime || 0) + (1.0 / (nativeFps || 30)));
+      syncPlaybackControls();
       drawOverlay();
     };
 
     clearBtn.onclick = () => {
       fileInput.value = "";
       cameraInput.value = "";
+      previewVideo.pause();
       setFile(null);
+      syncPlaybackControls();
       resetStages();
       sessionPill.textContent = "LIVE FORENSIC SESSION // STANDBY";
       errorBanner.style.display = "none";
@@ -964,7 +985,7 @@
           audio_backend: au.backend || null,
           alignment_mode: vfm.alignment_mode || null
         },
-        operating_cutoff: typeof cal.inconclusive_upper === "number" ? cal.inconclusive_upper : 0.65,
+        operating_cutoff: typeof cal.inconclusive_upper === "number" ? cal.inconclusive_upper : 0.55,
         clip_windows: clipWindows,
         verdict: {
           label: qf.triggered ? "inconclusive" : (v.label || "inconclusive"),
@@ -992,9 +1013,9 @@
         : (typeof fallbackProb === "number" ? [fallbackProb, fallbackProb, fallbackProb] : [0.5, 0.5, 0.5]);
 
       const meanP = probs.reduce((a, b) => a + b, 0) / probs.length;
-      const bandTxt = meanP >= cutoff ? "HIGH SUSPICION" : meanP <= 0.35 ? "LOW SUSPICION" : "REVIEW BAND";
+      const bandTxt = meanP >= cutoff ? "LIKELY FAKE" : meanP < 0.35 ? "LIKELY REAL" : "REVIEW / UNCERTAIN";
       chartScore.textContent = `${meanP.toFixed(3)} [${bandTxt}]`;
-      chartScore.className = "chart-score " + (meanP >= cutoff ? "fake" : meanP <= 0.35 ? "" : "unclear");
+      chartScore.className = "chart-score " + (meanP >= cutoff ? "fake" : meanP < 0.35 ? "" : "unclear");
 
       const pts = probs.map((p, idx) => {
         const x = probs.length === 1 ? 210 : 24 + (idx / (probs.length - 1)) * 372;
@@ -1008,7 +1029,7 @@
       }).join("");
     }
 
-    function renderClipSegments(clipWindows) {
+    function renderClipSegments(clipWindows, cutoff = 0.55) {
       const segs = Array.from(clipSegments.querySelectorAll(".clip-seg"));
       segs.forEach((seg, idx) => {
         const w = clipWindows[idx];
@@ -1016,11 +1037,13 @@
         if (w) {
           const p = typeof w.fake_probability === "number" ? w.fake_probability.toFixed(3) : "--";
           seg.textContent = `CLIP ${idx + 1}/${clipWindows.length} [P=${p}]`;
-          seg.classList.add(w.fake_probability >= 0.65 ? "high" : "active");
+          seg.classList.add(w.fake_probability >= cutoff ? "high" : "active");
           seg.onclick = () => {
             if (previewVideo.duration && typeof w.start_frame === "number" && nativeFps > 0) {
+              previewVideo.pause();
               previewVideo.currentTime = Math.min(previewVideo.duration, w.start_frame / nativeFps);
               clipLabel.textContent = `Clip ${idx + 1}/${clipWindows.length} (frames ${w.start_frame}–${w.end_frame}, P=${p})`;
+              syncPlaybackControls();
               drawOverlay();
             }
           };
@@ -1099,6 +1122,11 @@
     async function runCheck() {
       if (!selectedFile) return;
       isAnalyzing = true;
+      if (previewVideo.style.display === "block") {
+        previewVideo.pause();
+        syncPlaybackControls();
+        startRenderLoop();
+      }
       errorBanner.style.display = "none";
       qualityFloorBanner.style.display = "none";
       verdictBox.style.display = "none";
@@ -1189,7 +1217,7 @@
         );
 
         renderChart(report.clip_windows, vf.fake_probability, report.operating_cutoff);
-        renderClipSegments(report.clip_windows);
+        renderClipSegments(report.clip_windows, report.operating_cutoff);
 
         roFace.textContent = `${vf.backend || "n/a"} (Weights: ${vfm.weights_loaded_keys ?? "n/a"}/${vfm.weights_total_keys ?? "n/a"})`;
         roAudio.textContent = `${au.backend || "n/a"} // ${au.fake_probability ?? "n/a"}`;

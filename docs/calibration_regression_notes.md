@@ -25,3 +25,20 @@
    - Aspect-ratio-preserving `640x640` letterbox/pillarbox frame decoding.
    - Added OpenCV **YuNet** (`face_detection_yunet_2023mar.onnx`, cached in the `deepfakex-weights` Modal Volume) plus automatic `90° CW` / `90° CCW` rotation fallback for stripped-rotation mobile clips.
 4. **Automated regression test:** `tests/test_phase2.py::test_whatsapp_real_clip_audio_only_false_positive_regression` reproduces the exact `b7b070c60cb2_d5a675456a4c.json` signal profile and asserts `verdict.label == "inconclusive"` and `verdict.band == "inconclusive"`.
+
+
+---
+
+## 200-Clip FF++ C23 Calibration Handoff (Pre-Phase 4, 2026-12-30)
+
+- **Batch Summary:** `Considered=200 | Skipped=94 | Uploaded OK=106 | Failed=0` (`n_real=100`, `n_fake=100`, `0` missing/failed, `0` excluded-guard violations).
+- **Overall `video_face` (`ftcn_tt`, native-FPS + YuNet clip-locked 5-point alignment + 3-clip average) ROC-AUC:** **`0.9500`**.
+- **Per-Generator Recall at `0.65`:** `Face2Face = 1.0000`, `FaceSwap = 1.0000`, `NeuralTextures = 1.0000`, `Deepfakes = 0.9412`.
+- **`~0.3285` Domain-Shift Logit Floor (Confirmed Not a Bug):**
+  - 66 `unspecified_*` (DFDC-style / `DeepFakeDetection` clips such as `meeting_serious`, `outside_talking_pan_laughing`, `exit_phone_room`) clustered in `0.3283–0.3286`.
+  - All 66 returned `status="ok"`, `confidence=0.85`, `faces_detected=69–96`, and normal `FTCN+TT` completion notes.
+  - Raw JSON artifacts are preserved on disk for provenance; this cluster reflects a domain-shift logit floor rather than a no-face or runtime error fallback.
+- **Locked Pre-Phase-4 Operating Policy:**
+  - **Primary Operating Cutoff:** `0.55` (`BASE_INCONCLUSIVE_UPPER = 0.55`, review band `[0.35, 0.55]`) alongside the three-band UI readout (`< 0.35` likely real, `0.35–0.55` review/uncertain, `>= 0.55` likely fake).
+  - **Silent-Video Fusion Fix:** `audio_spectrogram` (and neutral `lip_sync`) are excluded from `fused_fake_probability` whenever `audio_stream_count == 0` or `audio_spectrogram` is missing/`None`.
+  - **Phase 4 Isolation:** `DeepFake-Eval-2024` held-out evaluation runs exclusively in `outputs/runs/phase4/` without overwriting calibration JSONs; `HunterShield` remains strictly isolated.

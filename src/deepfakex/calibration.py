@@ -16,7 +16,7 @@ BASE_SIGNAL_WEIGHTS: dict[str, float] = {
 }
 
 BASE_INCONCLUSIVE_LOWER = 0.35
-BASE_INCONCLUSIVE_UPPER = 0.65
+BASE_INCONCLUSIVE_UPPER = 0.55
 MIN_TOTAL_EFFECTIVE_CONFIDENCE = 0.40
 LOSSY_AUDIO_ONLY_DAMPING = 0.55
 
@@ -31,6 +31,7 @@ def calibrate_verdict(
     lossy_audio = False
     social_compressed_audio = False
     has_video_stream = False
+    audio_stream_count: int | None = None
 
     for sig in signals:
         if sig.name == "compression_quality":
@@ -39,7 +40,18 @@ def calibrate_verdict(
             lossy_audio = bool(sig.metrics.get("lossy_audio", False))
             social_compressed_audio = bool(sig.metrics.get("social_compressed_audio", False))
             has_video_stream = int(sig.metrics.get("video_stream_count", 0)) > 0
+            if "audio_stream_count" in sig.metrics and sig.metrics["audio_stream_count"] is not None:
+                audio_stream_count = int(sig.metrics["audio_stream_count"])
             break
+
+    silent_video = audio_stream_count == 0
+    audio_sig = next((s for s in signals if s.name == "audio_spectrogram"), None)
+    audio_missing = (
+        silent_video
+        or audio_sig is None
+        or audio_sig.status != "ok"
+        or audio_sig.fake_probability is None
+    )
 
     reencoded_or_stripped = provenance.status == "stripped_or_reencoded"
     video_face_missing_on_video = any(
@@ -55,6 +67,10 @@ def calibrate_verdict(
 
     for sig in signals:
         if sig.name not in BASE_SIGNAL_WEIGHTS:
+            continue
+        if sig.name == "audio_spectrogram" and audio_missing:
+            continue
+        if sig.name == "lip_sync" and silent_video:
             continue
         if sig.status != "ok" or sig.fake_probability is None or sig.confidence <= 0.0:
             continue

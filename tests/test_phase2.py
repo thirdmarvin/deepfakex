@@ -325,3 +325,51 @@ def test_degraded_face_detection_triggers_inconclusive_quality_floor() -> None:
     assert "INCONCLUSIVE_QUALITY_FLOOR" in verdict.rationale
 
 
+def test_silent_video_excludes_audio_from_fused_and_uses_055_cutoff() -> None:
+    """Silent FF++ videos must not let missing/None audio or neutral lip_sync pull fused below 0.55."""
+    provenance = ProvenanceSummary(status="missing", c2pa_present=False)
+    signals = [
+        DetectorSignal(
+            name="compression_quality",
+            status="ok",
+            backend="ffprobe_compression_analyzer",
+            confidence=1.0,
+            metrics={
+                "effective_quality_factor": 1.0,
+                "compression_degraded": False,
+                "video_stream_count": 1,
+                "audio_stream_count": 0,
+            },
+        ),
+        DetectorSignal(
+            name="video_face",
+            status="ok",
+            backend="modal_gpu:cuda:ftcn_tt",
+            fake_probability=0.60,
+            confidence=0.85,
+            metrics={"sampled_frames": 96, "faces_detected": 96, "alignment_mode": "yunet_clip_locked_5pt"},
+        ),
+        DetectorSignal(
+            name="audio_spectrogram",
+            status="not_applicable",
+            backend="modal_gpu:cuda:wav2vec2_xlsr_ensemble",
+            fake_probability=None,
+            confidence=0.0,
+        ),
+        DetectorSignal(
+            name="lip_sync",
+            status="ok",
+            backend="cpu_forensic_baseline",
+            fake_probability=0.50,
+            confidence=0.15,
+        ),
+    ]
+
+    verdict = calibrate_verdict(provenance, signals)
+    assert "audio_spectrogram" not in verdict.calibration.weights_used
+    assert "lip_sync" not in verdict.calibration.weights_used
+    assert verdict.calibration.inconclusive_upper == 0.55
+    assert verdict.calibration.fused_fake_probability == 0.60
+    assert verdict.label == "likely_fake"
+
+
