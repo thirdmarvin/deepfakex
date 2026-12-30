@@ -440,18 +440,18 @@ def _extract_aligned_ftcn_clips(
     clip_len: int = 32,
     max_clips: int = 3,
     target_size: int = 224,
-) -> tuple[list[np.ndarray], int, str]:
+) -> tuple[list[np.ndarray], int, str, list[dict[str, int]]]:
     """Build temporally stabilized, clip-locked 32-frame face clips for FTCN+TT.
 
-    Returns (clips_list, faces_detected_count, alignment_mode).
+    Returns (clips_list, faces_detected_count, alignment_mode, clip_windows_meta).
     """
     if not frames:
-        return [], 0, "none"
+        return [], 0, "none", []
 
     try:
         import cv2  # type: ignore[import-not-found]
     except ImportError:
-        return [], 0, "none"
+        return [], 0, "none", []
 
     yunet_env = os.environ.get("YUNET_MODEL_PATH", "").strip()
     yunet_path = Path(yunet_env).expanduser() if yunet_env else None
@@ -473,15 +473,24 @@ def _extract_aligned_ftcn_clips(
                 break
 
     if not valid_indices:
-        return [], 0, "none"
+        return [], 0, "none", []
 
     windows = _select_contiguous_clip_indices(valid_indices, clip_len=clip_len, max_clips=max_clips)
     clips: list[np.ndarray] = []
-    for indices in windows:
+    window_meta: list[dict[str, int]] = []
+    for clip_idx, indices in enumerate(windows):
         if any(tracks[i] is not None for i in indices):
             clips.append(_align_single_clip_locked(active_frames, tracks, indices, cv2, target_size=target_size))
+            window_meta.append(
+                {
+                    "clip_index": clip_idx,
+                    "start_frame": int(indices[0]),
+                    "end_frame": int(indices[-1]),
+                    "num_frames": len(indices),
+                }
+            )
 
-    return clips, len(valid_indices), mode
+    return clips, len(valid_indices), mode, window_meta
 
 
 def _crop_faces_from_frames(
@@ -490,7 +499,9 @@ def _crop_faces_from_frames(
     margin_ratio: float = 0.2,
 ) -> list[np.ndarray]:
     """Legacy per-frame face crop helper retained for backward compatibility."""
-    clips, _, _ = _extract_aligned_ftcn_clips(frames, clip_len=min(32, max(1, len(frames))), max_clips=1, target_size=target_size)
+    clips, _, _, _ = _extract_aligned_ftcn_clips(
+        frames, clip_len=min(32, max(1, len(frames))), max_clips=1, target_size=target_size
+    )
     if not clips:
         return []
     return [clips[0][i] for i in range(clips[0].shape[0])]
@@ -882,12 +893,19 @@ class FTCNAdapter:
             max_frames=128,
             canvas_size=640,
         )
-        aligned_clips, faces_detected, alignment_mode = _extract_aligned_ftcn_clips(
+        extracted = _extract_aligned_ftcn_clips(
             rgb_frames,
             clip_len=clip_len,
             max_clips=3,
             target_size=224,
         )
+        if len(extracted) == 4:
+            aligned_clips, faces_detected, alignment_mode, window_meta = extracted
+        else:
+            aligned_clips, faces_detected, alignment_mode = extracted  # type: ignore[misc]
+            window_meta = []
+
+        face_det_rate = round(faces_detected / max(1, len(rgb_frames)), 4)
 
         # Safeguard: if no face is detected, never emit a bogus 0.5/real/fake score
         if not aligned_clips or faces_detected == 0:
@@ -901,7 +919,9 @@ class FTCNAdapter:
                     metrics={
                         "sampled_frames": len(rgb_frames),
                         "faces_detected": 0,
+                        "face_detection_rate": 0.0,
                         "alignment_mode": alignment_mode,
+                        "clip_windows": [],
                         "weights_loaded_keys": self._weights_loaded_keys,
                         "weights_total_keys": self._weights_total_keys,
                     },
@@ -928,6 +948,10 @@ class FTCNAdapter:
                 clip_probs.append(max(0.0, min(1.0, prob)))
 
         fake_prob = float(np.mean(clip_probs))
+        clip_windows: list[dict[str, Any]] = []
+        for idx, prob in enumerate(clip_probs):
+            meta_row = window_meta[idx] if idx < len(window_meta) else {"clip_index": idx, "num_frames": clip_len}
+            clip_windows.append({**meta_row, "fake_probability": round(prob, 4)})
 
         gray_for_lipsync = np.stack(
             [np.mean(f.astype(np.float32) / 255.0, axis=-1) for f in rgb_frames[:40]],
@@ -943,9 +967,11 @@ class FTCNAdapter:
                 metrics={
                     "sampled_frames": len(rgb_frames),
                     "faces_detected": faces_detected,
+                    "face_detection_rate": face_det_rate,
                     "clip_frames": clip_len,
                     "clips_evaluated": len(clip_probs),
                     "clip_probs": [round(p, 4) for p in clip_probs],
+                    "clip_windows": clip_windows,
                     "alignment_mode": alignment_mode,
                     "weights_loaded_keys": self._weights_loaded_keys,
                     "weights_total_keys": self._weights_total_keys,

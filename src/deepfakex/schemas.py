@@ -83,6 +83,8 @@ class CalibrationSummary(BaseModel):
     effective_quality_factor: float = Field(default=1.0, ge=0.0, le=1.0)
     compression_degraded: bool = False
     weights_used: dict[str, float] = Field(default_factory=dict)
+    calibration_status: str = "CALIBRATION_PRELIMINARY_PRE_PHASE4"
+    quality_floor_code: str | None = None
 
 
 class VerdictSummary(BaseModel):
@@ -105,6 +107,7 @@ class AnalysisDossier(BaseModel):
     schema_version: str = "0.2.0"
     phase: int = 2
     mode: Literal["full_file", "live_chunk"] = "full_file"
+    git_commit: str | None = None
     filename: str
     content_type: str | None = None
     size_bytes: int
@@ -121,6 +124,7 @@ class HealthResponse(BaseModel):
     service: str = "deepfakex"
     version: str = "0.2.0"
     phase: int = 2
+    git_commit: str | None = None
     ffprobe_available: bool
     ffprobe_path: str | None = None
     c2pa_available: bool = False

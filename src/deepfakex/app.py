@@ -23,7 +23,7 @@ from fastapi.responses import FileResponse
 
 from deepfakex import __version__
 from deepfakex.detectors import GPUBackendError, is_gpu_backend_configured
-from deepfakex.forensics import FFprobeError, analyze_media_file
+from deepfakex.forensics import FFprobeError, analyze_media_file, resolve_git_commit
 from deepfakex.provenance import is_c2pa_sdk_available
 from deepfakex.schemas import AnalysisDossier, HealthResponse
 from deepfakex.triage import ChunkTriageResult, triage_chunk_file
@@ -72,6 +72,7 @@ def health() -> HealthResponse:
         status="ok" if ffprobe_path else "degraded",
         version=__version__,
         phase=3,
+        git_commit=resolve_git_commit(),
         ffprobe_available=bool(ffprobe_path),
         ffprobe_path=ffprobe_path,
         c2pa_available=is_c2pa_sdk_available(),

@@ -177,6 +177,29 @@ def parse_ffprobe_metadata(
     )
 
 
+def resolve_git_commit() -> str:
+    """Return short git commit hash from DEEPFAKEX_GIT_COMMIT env var or local git repo."""
+    import os
+
+    env_commit = os.getenv("DEEPFAKEX_GIT_COMMIT", "").strip()
+    if env_commit:
+        return env_commit
+    try:
+        proc = subprocess.run(
+            ["git", "rev-parse", "--short", "HEAD"],
+            cwd=str(Path(__file__).resolve().parents[2]),
+            capture_output=True,
+            text=True,
+            timeout=3,
+            check=False,
+        )
+        if proc.returncode == 0 and proc.stdout.strip():
+            return proc.stdout.strip()
+    except Exception:
+        pass
+    return "unknown"
+
+
 def analyze_media_file(
     file_path: Path,
     original_filename: str | None = None,
@@ -199,6 +222,7 @@ def analyze_media_file(
     return AnalysisDossier(
         dossier_id=uuid.uuid4().hex[:12],
         analyzed_at_utc=datetime.now(timezone.utc),
+        git_commit=resolve_git_commit(),
         filename=original_filename or file_path.name,
         content_type=content_type,
         size_bytes=file_path.stat().st_size,

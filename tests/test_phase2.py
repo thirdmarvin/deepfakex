@@ -291,3 +291,37 @@ def test_audio_spike_with_inconclusive_face_and_neutral_lipsync_returns_inconclu
     assert "video_face=0.50" in verdict.rationale
 
 
+def test_degraded_face_detection_triggers_inconclusive_quality_floor() -> None:
+    """When face detection or alignment degrades, emit INCONCLUSIVE_QUALITY_FLOOR instead of a hard verdict."""
+    provenance = ProvenanceSummary(status="missing", c2pa_present=False)
+    signals = [
+        DetectorSignal(
+            name="compression_quality",
+            status="ok",
+            backend="ffprobe_compression_analyzer",
+            confidence=1.0,
+            metrics={"effective_quality_factor": 1.0, "compression_degraded": False},
+        ),
+        DetectorSignal(
+            name="video_face",
+            status="ok",
+            backend="modal_gpu:cuda:ftcn_tt",
+            fake_probability=0.92,
+            confidence=0.85,
+            metrics={
+                "sampled_frames": 64,
+                "faces_detected": 4,
+                "face_detection_rate": 0.0625,
+                "alignment_mode": "haar_clip_locked_box",
+            },
+        ),
+    ]
+
+    verdict = calibrate_verdict(provenance, signals)
+    assert verdict.label == "inconclusive"
+    assert verdict.band == "inconclusive"
+    assert verdict.calibration.quality_floor_code == "INCONCLUSIVE_QUALITY_FLOOR"
+    assert verdict.calibration.calibration_status == "CALIBRATION_PRELIMINARY_PRE_PHASE4"
+    assert "INCONCLUSIVE_QUALITY_FLOOR" in verdict.rationale
+
+

@@ -18,6 +18,18 @@ def test_root_serves_standalone_html_ui() -> None:
     assert "Check Media" in html
     assert "Use Camera" in html
     assert "Technical Dossier (JSON)" in html
+    assert "Export Forensic Report (JSON)" in html
+    assert "Print Scorecard" in html
+    assert "deepfakex_forensic_report.v1" in html
+    assert "CALIBRATION_PRELIMINARY_PRE_PHASE4" in html
+    assert "SERVER_VERIFIED" in html
+    assert "CLIENT_PREVIEW_UNVERIFIED" in html
+    assert "INCONCLUSIVE_QUALITY_FLOOR" in html
+    assert "crypto.subtle.digest" in html
+    assert "clip_windows" in html
+    assert "weights_loaded_keys" in html
+    assert "weights_total_keys" in html
+    assert "operating_cutoff" in html
     # Zero external CDN scripts or telemetry
     assert "https://" not in html
     assert "http://" not in html

@@ -158,7 +158,49 @@ def calibrate_verdict(
             calibration=calibration,
         )
 
-    # 4. Single-modality audio-only guardrail on video / lossy social-media clips:
+    # 4. Face detection / alignment quality floor: surface INCONCLUSIVE_QUALITY_FLOOR
+    #    whenever face tracking or alignment degrades instead of forcing a hard verdict.
+    vf_sig = next((s for s in signals if s.name == "video_face"), None)
+    quality_floor_reason: str | None = None
+    if vf_sig is not None:
+        vfm = vf_sig.metrics or {}
+        if vf_sig.status == "degraded":
+            quality_floor_reason = "video_face status is degraded"
+        elif vfm.get("load_error"):
+            quality_floor_reason = "video_face model load fallback occurred"
+        elif vf_sig.status == "ok":
+            align_mode = str(vfm.get("alignment_mode") or "").strip().lower()
+            sampled = vfm.get("sampled_frames")
+            faces = vfm.get("faces_detected")
+            det_rate = vfm.get("face_detection_rate")
+            if det_rate is None and isinstance(sampled, (int, float)) and sampled > 0 and isinstance(faces, (int, float)):
+                det_rate = float(faces) / float(sampled)
+            if align_mode == "none":
+                quality_floor_reason = "face alignment degraded (alignment_mode=none)"
+            elif (
+                isinstance(sampled, (int, float))
+                and sampled >= 16
+                and (
+                    (isinstance(det_rate, (int, float)) and float(det_rate) < 0.25)
+                    or (isinstance(faces, (int, float)) and int(faces) < 8)
+                )
+            ):
+                quality_floor_reason = f"sparse face detection ({faces}/{sampled} frames)"
+
+    if quality_floor_reason is not None:
+        calibration.quality_floor_code = "INCONCLUSIVE_QUALITY_FLOOR"
+        return VerdictSummary(
+            label="inconclusive",
+            confidence=round(abs(fused_prob - 0.5) * 2.0 * effective_damping, 4),
+            band="inconclusive",
+            rationale=(
+                f"INCONCLUSIVE_QUALITY_FLOOR: face detection/alignment degraded ({quality_floor_reason}). "
+                f"Held in inconclusive band [{lower:.2f}, {upper:.2f}] instead of forcing a hard verdict."
+            ),
+            calibration=calibration,
+        )
+
+    # 5. Single-modality audio-only guardrail on video / lossy social-media clips:
     #    AASIST frequently over-scores lossy WhatsApp/social AAC audio; never emit likely_fake
     #    from uncorroborated audio alone when visual/lip-sync corroboration is absent.
     if audio_only_uncorroborated and audio_compression_risk:
@@ -175,7 +217,7 @@ def calibrate_verdict(
             calibration=calibration,
         )
 
-    # 5. Multi-modal corroboration guardrail: if multiple high-confidence GPU signals ran,
+    # 6. Multi-modal corroboration guardrail: if multiple high-confidence GPU signals ran,
     #    do NOT let a single-signal spike (e.g. audio=0.93) push a clip to likely_fake when
     #    its counterpart (e.g. video_face=0.50) is inconclusive or real.
     flagging_fake = [

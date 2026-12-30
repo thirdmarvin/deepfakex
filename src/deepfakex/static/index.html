@@ -77,7 +77,9 @@
       border-radius: 6px;
       font-weight: 600;
       cursor: pointer;
+      font-size: 0.92rem;
     }
+    .btn-ghost:disabled { opacity: 0.5; cursor: not-allowed; }
     .progress {
       margin-top: 12px;
       color: var(--muted);
@@ -95,6 +97,17 @@
     }
     .error-banner h3 { margin: 0 0 4px; font-size: 1rem; }
     .error-banner p { margin: 0 0 10px; font-size: 0.92rem; }
+    .quality-floor-banner {
+      display: none;
+      border: 2px solid #0f172a;
+      background: #fffbeb;
+      color: #0f172a;
+      border-radius: 8px;
+      padding: 12px 16px;
+      margin-bottom: 16px;
+      font-size: 0.9rem;
+    }
+    .quality-floor-banner strong { display: inline-block; margin-right: 6px; }
     .verdict {
       display: none;
       border: 1px solid var(--border);
@@ -111,6 +124,23 @@
     .verdict.unclear .verdict-label { color: var(--unclear-text); }
     .verdict-desc { margin: 0; font-size: 0.96rem; line-height: 1.45; }
     .verdict-meta { margin-top: 10px; font-size: 0.85rem; color: var(--muted); }
+    .export-bar {
+      display: none;
+      gap: 10px;
+      margin-bottom: 16px;
+      flex-wrap: wrap;
+      align-items: center;
+    }
+    .badge-tag {
+      font-size: 0.75rem;
+      font-weight: 700;
+      letter-spacing: 0.03em;
+      padding: 4px 8px;
+      border: 1px solid #0f172a;
+      border-radius: 4px;
+      background: #ffffff;
+      color: #0f172a;
+    }
     .grid {
       display: grid;
       grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
@@ -131,6 +161,7 @@
       border: 1px solid var(--border);
       border-radius: 8px;
       padding: 12px 16px;
+      margin-bottom: 16px;
     }
     summary { cursor: pointer; font-weight: 600; color: var(--text); }
     pre {
@@ -144,10 +175,60 @@
       border-radius: 6px;
       border: 1px solid #e2e8f0;
     }
+    /* Plain-white high-contrast printable forensic scorecard */
+    .scorecard {
+      display: none;
+      background: #ffffff;
+      color: #000000;
+      border: 2px solid #000000;
+      border-radius: 6px;
+      padding: 20px;
+      margin-top: 18px;
+    }
+    .scorecard h2 {
+      margin: 0 0 6px;
+      font-size: 1.2rem;
+      border-bottom: 2px solid #000000;
+      padding-bottom: 6px;
+    }
+    .scorecard-sub {
+      font-size: 0.82rem;
+      margin: 0 0 12px;
+      color: #111827;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    }
+    .scorecard table {
+      width: 100%;
+      border-collapse: collapse;
+      margin-bottom: 12px;
+      font-size: 0.84rem;
+    }
+    .scorecard th, .scorecard td {
+      border: 1px solid #000000;
+      padding: 6px 8px;
+      text-align: left;
+      vertical-align: top;
+      word-break: break-word;
+    }
+    .scorecard th {
+      background: #f1f5f9;
+      font-weight: 700;
+      width: 30%;
+    }
     .hidden { display: none !important; }
     @media (max-width: 600px) {
       .actions { flex-direction: column; }
       .btn, .btn-ghost { width: 100%; }
+    }
+    @media print {
+      body { background: #ffffff !important; color: #000000 !important; padding: 0; }
+      header, .panel, .error-banner, .export-bar, #techDetails { display: none !important; }
+      .scorecard { display: block !important; border: 2px solid #000000; page-break-inside: avoid; }
+      .verdict, .card, .quality-floor-banner {
+        border: 1.5px solid #000000 !important;
+        background: #ffffff !important;
+        color: #000000 !important;
+      }
     }
   </style>
 </head>
@@ -170,7 +251,7 @@
         <button id="cameraBtn" class="btn-ghost" type="button">Use Camera</button>
         <button id="clearBtn" class="btn-ghost" type="button">Clear</button>
       </div>
-      <div id="progress" class="progress">Uploading and running GPU checks. Cold starts can take up to ~4 minutes.</div>
+      <div id="progress" class="progress">Computing SHA-256 and running GPU checks. Cold starts can take up to ~4 minutes.</div>
     </section>
 
     <div id="errorBanner" class="error-banner" role="alert">
@@ -179,13 +260,47 @@
       <button id="retryBtn" class="btn-ghost" type="button">Retry</button>
     </div>
 
+    <div id="qualityFloorBanner" class="quality-floor-banner" role="status">
+      <strong>INCONCLUSIVE_QUALITY_FLOOR:</strong>
+      <span id="qualityFloorMsg">Face detection or alignment degraded; verdict held as inconclusive instead of forcing a hard label.</span>
+    </div>
+
     <div id="verdictBox" class="verdict" role="status">
       <div id="verdictLabel" class="verdict-label"></div>
       <p id="verdictDesc" class="verdict-desc"></p>
       <div id="verdictMeta" class="verdict-meta"></div>
     </div>
 
+    <div id="exportBar" class="export-bar">
+      <button id="exportReportBtn" class="btn-ghost" type="button">Export Forensic Report (JSON)</button>
+      <button id="printScorecardBtn" class="btn-ghost" type="button">Print Scorecard</button>
+      <span class="badge-tag" id="calibrationBadge">CALIBRATION_PRELIMINARY_PRE_PHASE4</span>
+      <span class="badge-tag" id="overlayBadge">CLIENT_PREVIEW_UNVERIFIED</span>
+    </div>
+
     <div id="cardsGrid" class="grid hidden"></div>
+
+    <section id="printableScorecard" class="scorecard" aria-label="Printable Forensic Scorecard">
+      <h2>DeepfakeX Forensic Scorecard (deepfakex_forensic_report.v1)</h2>
+      <p id="scorecardSub" class="scorecard-sub"></p>
+      <table>
+        <tbody id="scorecardBody"></tbody>
+      </table>
+      <div id="scorecardWindowsWrap" class="hidden">
+        <strong>Per-Clip Temporal Windows</strong>
+        <table>
+          <thead>
+            <tr>
+              <th>Clip</th>
+              <th>Frame Range</th>
+              <th>Frames</th>
+              <th>Fake Prob</th>
+            </tr>
+          </thead>
+          <tbody id="scorecardWindowsBody"></tbody>
+        </table>
+      </div>
+    </section>
 
     <details id="techDetails" class="hidden">
       <summary>Technical Dossier (JSON)</summary>
@@ -194,6 +309,9 @@
   </div>
 
   <script>
+    const REPORT_SCHEMA_VERSION = "deepfakex_forensic_report.v1";
+    const CALIBRATION_STATUS_FLAG = "CALIBRATION_PRELIMINARY_PRE_PHASE4";
+
     const dropzone = document.getElementById("dropzone");
     const fileInput = document.getElementById("fileInput");
     const cameraInput = document.getElementById("cameraInput");
@@ -206,18 +324,32 @@
     const errorTitle = document.getElementById("errorTitle");
     const errorMsg = document.getElementById("errorMsg");
     const retryBtn = document.getElementById("retryBtn");
+    const qualityFloorBanner = document.getElementById("qualityFloorBanner");
+    const qualityFloorMsg = document.getElementById("qualityFloorMsg");
     const verdictBox = document.getElementById("verdictBox");
     const verdictLabel = document.getElementById("verdictLabel");
     const verdictDesc = document.getElementById("verdictDesc");
     const verdictMeta = document.getElementById("verdictMeta");
+    const exportBar = document.getElementById("exportBar");
+    const exportReportBtn = document.getElementById("exportReportBtn");
+    const printScorecardBtn = document.getElementById("printScorecardBtn");
+    const calibrationBadge = document.getElementById("calibrationBadge");
+    const overlayBadge = document.getElementById("overlayBadge");
     const cardsGrid = document.getElementById("cardsGrid");
+    const printableScorecard = document.getElementById("printableScorecard");
+    const scorecardSub = document.getElementById("scorecardSub");
+    const scorecardBody = document.getElementById("scorecardBody");
+    const scorecardWindowsWrap = document.getElementById("scorecardWindowsWrap");
+    const scorecardWindowsBody = document.getElementById("scorecardWindowsBody");
     const techDetails = document.getElementById("techDetails");
     const jsonOut = document.getElementById("jsonOut");
 
     let selectedFile = null;
+    let lastForensicReport = null;
 
     function setFile(file) {
       selectedFile = file || null;
+      lastForensicReport = null;
       if (selectedFile) {
         const mb = (selectedFile.size / (1024 * 1024)).toFixed(2);
         fileInfo.textContent = `${selectedFile.name} (${mb} MB)`;
@@ -246,10 +378,28 @@
       cameraInput.value = "";
       setFile(null);
       errorBanner.style.display = "none";
+      qualityFloorBanner.style.display = "none";
       verdictBox.style.display = "none";
+      exportBar.style.display = "none";
+      printableScorecard.style.display = "none";
       cardsGrid.classList.add("hidden");
       techDetails.classList.add("hidden");
     };
+
+    async function computeClientSha256(file) {
+      if (!file || !window.crypto || !window.crypto.subtle) {
+        return null;
+      }
+      try {
+        const buf = await file.arrayBuffer();
+        const hashBuf = await window.crypto.subtle.digest("SHA-256", buf);
+        return Array.from(new Uint8Array(hashBuf))
+          .map(b => b.toString(16).padStart(2, "0"))
+          .join("");
+      } catch (_err) {
+        return null;
+      }
+    }
 
     function friendlyError(status, isTimeout) {
       if (isTimeout) return "The check timed out while waiting for the GPU worker. Try a shorter clip or tap Retry.";
@@ -287,10 +437,192 @@
       return { title, status: "Mixed", note: "Inconclusive on this signal alone." };
     }
 
+    function detectQualityFloor(dossier) {
+      const v = dossier.verdict || {};
+      const cal = v.calibration || {};
+      if (cal.quality_floor_code === "INCONCLUSIVE_QUALITY_FLOOR") {
+        return { triggered: true, code: "INCONCLUSIVE_QUALITY_FLOOR", reason: v.rationale || "Face detection/alignment degraded." };
+      }
+      const vf = (dossier.signals || []).find(s => s.name === "video_face");
+      if (!vf) return { triggered: false, code: null, reason: null };
+      const m = vf.metrics || {};
+      const sampled = typeof m.sampled_frames === "number" ? m.sampled_frames : null;
+      const faces = typeof m.faces_detected === "number" ? m.faces_detected : null;
+      const detRate = typeof m.face_detection_rate === "number"
+        ? m.face_detection_rate
+        : (sampled && sampled > 0 && faces !== null ? faces / sampled : null);
+      if (
+        vf.status === "degraded" ||
+        m.load_error ||
+        (vf.status === "ok" && String(m.alignment_mode || "").toLowerCase() === "none") ||
+        (vf.status === "ok" && sampled !== null && sampled >= 16 && ((detRate !== null && detRate < 0.25) || (faces !== null && faces < 8)))
+      ) {
+        return {
+          triggered: true,
+          code: "INCONCLUSIVE_QUALITY_FLOOR",
+          reason: `Face detection/alignment degraded (${faces ?? 0}/${sampled ?? 0} frames, alignment=${m.alignment_mode || "n/a"}).`
+        };
+      }
+      return { triggered: false, code: null, reason: null };
+    }
+
+    function buildForensicReportV1(dossier, file, clientSha256) {
+      const media = dossier.media || {};
+      const vStream = (media.video_streams || [])[0] || null;
+      const hasAudio = (media.audio_streams || []).length > 0;
+      const resolution = (vStream && vStream.width && vStream.height)
+        ? `${vStream.width}x${vStream.height}`
+        : null;
+      const fpsNative = (vStream && typeof vStream.fps === "number") ? vStream.fps : null;
+      const durationSec = typeof media.duration_sec === "number" ? media.duration_sec : null;
+
+      const vf = (dossier.signals || []).find(s => s.name === "video_face") || {};
+      const au = (dossier.signals || []).find(s => s.name === "audio_spectrogram") || {};
+      const vfm = vf.metrics || {};
+      const aum = au.metrics || {};
+      const v = dossier.verdict || {};
+      const cal = v.calibration || {};
+
+      let clipWindows = Array.isArray(vfm.clip_windows) ? vfm.clip_windows : [];
+      if (!clipWindows.length && Array.isArray(vfm.clip_probs)) {
+        clipWindows = vfm.clip_probs.map((p, idx) => ({
+          clip_index: idx,
+          start_frame: null,
+          end_frame: null,
+          num_frames: vfm.clip_frames || 32,
+          fake_probability: p
+        }));
+      }
+
+      const overlaySource = vfm.overlay_source === "SERVER_VERIFIED"
+        ? "SERVER_VERIFIED"
+        : "CLIENT_PREVIEW_UNVERIFIED";
+
+      const qf = detectQualityFloor(dossier);
+      const serverSha256 = dossier.sha256 || null;
+
+      return {
+        schema_version: REPORT_SCHEMA_VERSION,
+        exported_at_utc: new Date().toISOString(),
+        calibration_status: cal.calibration_status || CALIBRATION_STATUS_FLAG,
+        git_commit: dossier.git_commit || "unknown",
+        overlay_source: overlaySource,
+        quality_floor_code: qf.code,
+        file: {
+          filename: (file && file.name) || dossier.filename || null,
+          size_bytes: (file && file.size) || dossier.size_bytes || null,
+          client_sha256: clientSha256,
+          server_sha256: serverSha256,
+          sha256_match: Boolean(clientSha256 && serverSha256 && clientSha256 === serverSha256)
+        },
+        media_metadata: {
+          duration_sec: durationSec,
+          fps_native: fpsNative,
+          resolution: resolution,
+          has_audio_stream: hasAudio
+        },
+        model_provenance: {
+          checkpoint: vfm.checkpoint || aum.checkpoint || null,
+          weights_loaded_keys: vfm.weights_loaded_keys ?? null,
+          weights_total_keys: vfm.weights_total_keys ?? null,
+          video_backend: vf.backend || null,
+          audio_backend: au.backend || null,
+          alignment_mode: vfm.alignment_mode || null
+        },
+        operating_cutoff: typeof cal.inconclusive_upper === "number" ? cal.inconclusive_upper : 0.65,
+        clip_windows: clipWindows,
+        verdict: {
+          label: qf.triggered ? "inconclusive" : (v.label || "inconclusive"),
+          band: qf.triggered ? "inconclusive" : (v.band || "inconclusive"),
+          confidence: v.confidence ?? null,
+          fused_fake_probability: cal.fused_fake_probability ?? null,
+          rationale: qf.triggered ? (qf.reason || v.rationale) : (v.rationale || "")
+        },
+        provenance: dossier.provenance || {},
+        signals: dossier.signals || []
+      };
+    }
+
+    function escapeHtml(val) {
+      return String(val ?? "n/a")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+    }
+
+    function renderPrintableScorecard(report) {
+      scorecardSub.textContent =
+        `Schema: ${report.schema_version} | Commit: ${report.git_commit} | ` +
+        `Status: ${report.calibration_status} | Overlay: ${report.overlay_source}`;
+
+      const f = report.file;
+      const m = report.media_metadata;
+      const mp = report.model_provenance;
+      const v = report.verdict;
+      const rows = [
+        ["Verdict / Band", `${v.label} (${v.band})${report.quality_floor_code ? " [" + report.quality_floor_code + "]" : ""}`],
+        ["Fused Score / Cutoff", `${v.fused_fake_probability ?? "n/a"} | operating_cutoff=${report.operating_cutoff}`],
+        ["Calibration Flag", report.calibration_status],
+        ["Overlay Provenance", report.overlay_source],
+        ["File", `${f.filename || "n/a"} (${f.size_bytes ?? "n/a"} bytes)`],
+        ["Client SHA-256", f.client_sha256 || "unavailable (non-secure context)"],
+        ["Server SHA-256", `${f.server_sha256 || "n/a"} (match=${f.sha256_match})`],
+        ["Media Metadata", `duration_sec=${m.duration_sec ?? "n/a"}, fps_native=${m.fps_native ?? "n/a"}, resolution=${m.resolution || "n/a"}, has_audio_stream=${m.has_audio_stream}`],
+        ["Checkpoint & Weights", `checkpoint=${mp.checkpoint || "n/a"} | weights=${mp.weights_loaded_keys ?? "n/a"}/${mp.weights_total_keys ?? "n/a"} | alignment=${mp.alignment_mode || "n/a"}`],
+        ["Backends", `video=${mp.video_backend || "n/a"} | audio=${mp.audio_backend || "n/a"}`],
+        ["Git Commit", report.git_commit],
+        ["Rationale", v.rationale || "n/a"]
+      ];
+      scorecardBody.innerHTML = rows
+        .map(([k, val]) => `<tr><th>${escapeHtml(k)}</th><td>${escapeHtml(val)}</td></tr>`)
+        .join("");
+
+      if (report.clip_windows && report.clip_windows.length > 0) {
+        scorecardWindowsBody.innerHTML = report.clip_windows
+          .map(w =>
+            `<tr>` +
+            `<td>#${escapeHtml(w.clip_index)}</td>` +
+            `<td>${w.start_frame ?? "?"}–${w.end_frame ?? "?"}</td>` +
+            `<td>${escapeHtml(w.num_frames)}</td>` +
+            `<td>${escapeHtml(w.fake_probability)}</td>` +
+            `</tr>`
+          )
+          .join("");
+        scorecardWindowsWrap.classList.remove("hidden");
+      } else {
+        scorecardWindowsWrap.classList.add("hidden");
+      }
+    }
+
+    exportReportBtn.onclick = () => {
+      if (!lastForensicReport) return;
+      const sha12 = (lastForensicReport.file.client_sha256 || lastForensicReport.file.server_sha256 || "report").slice(0, 12);
+      const blob = new Blob([JSON.stringify(lastForensicReport, null, 2)], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `deepfakex_forensic_report_${sha12}.json`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    };
+
+    printScorecardBtn.onclick = () => {
+      if (!lastForensicReport) return;
+      renderPrintableScorecard(lastForensicReport);
+      printableScorecard.style.display = "block";
+      window.print();
+    };
+
     async function runCheck() {
       if (!selectedFile) return;
       errorBanner.style.display = "none";
+      qualityFloorBanner.style.display = "none";
       verdictBox.style.display = "none";
+      exportBar.style.display = "none";
+      printableScorecard.style.display = "none";
       cardsGrid.classList.add("hidden");
       techDetails.classList.add("hidden");
       progress.style.display = "block";
@@ -302,7 +634,10 @@
       form.append("file", selectedFile);
 
       try {
-        const res = await fetch("/analyze", { method: "POST", body: form, signal: controller.signal });
+        const [clientSha256, res] = await Promise.all([
+          computeClientSha256(selectedFile),
+          fetch("/analyze", { method: "POST", body: form, signal: controller.signal })
+        ]);
         if (!res.ok) {
           errorTitle.textContent = res.status === 503 ? "Analyzer Busy" : "Upload Error";
           errorMsg.textContent = friendlyError(res.status, false);
@@ -310,38 +645,55 @@
           return;
         }
         const data = await res.json();
-        const v = data.verdict || {};
-        const label = v.label || "inconclusive";
-        const conf = typeof v.confidence === "number" ? `${Math.round(v.confidence * 100)}%` : "N/A";
+        const report = buildForensicReportV1(data, selectedFile, clientSha256);
+        lastForensicReport = report;
+
+        const qfTriggered = report.quality_floor_code === "INCONCLUSIVE_QUALITY_FLOOR";
+        if (qfTriggered) {
+          qualityFloorMsg.textContent = report.verdict.rationale || "Face detection or alignment degraded; held as inconclusive.";
+          qualityFloorBanner.style.display = "block";
+        }
+
+        const label = report.verdict.label || "inconclusive";
+        const conf = typeof report.verdict.confidence === "number" ? `${Math.round(report.verdict.confidence * 100)}%` : "N/A";
 
         verdictBox.className = "verdict";
-        if (label === "likely_fake") {
+        if (qfTriggered || label === "inconclusive") {
+          verdictBox.classList.add("unclear");
+          verdictLabel.textContent = qfTriggered ? "Unclear — Quality Floor" : "Unclear / Needs Review";
+          verdictDesc.textContent = qfTriggered
+            ? "Face detection or alignment degraded (INCONCLUSIVE_QUALITY_FLOOR). No hard real/fake verdict was forced."
+            : "Scores fall in the inconclusive band or lack corroborating signals.";
+        } else if (label === "likely_fake") {
           verdictBox.classList.add("fake");
           verdictLabel.textContent = "Likely Fake";
           verdictDesc.textContent = "Signals exceed the fake threshold. Treat WhatsApp-forwarded or heavily compressed clips with caution as false-positive risks.";
-        } else if (label === "likely_real") {
+        } else {
           verdictBox.classList.add("real");
           verdictLabel.textContent = "Likely Real";
           verdictDesc.textContent = "No strong manipulation signals were detected in the checked tracks.";
-        } else {
-          verdictBox.classList.add("unclear");
-          verdictLabel.textContent = "Unclear / Needs Review";
-          verdictDesc.textContent = "Scores fall in the inconclusive band or lack corroborating signals.";
         }
-        verdictMeta.textContent = `Confidence: ${conf} · Band: ${v.band || "n/a"}`;
+        verdictMeta.textContent =
+          `Confidence: ${conf} · Band: ${report.verdict.band || "n/a"} · ` +
+          `Cutoff: ${report.operating_cutoff} · Commit: ${report.git_commit}`;
         verdictBox.style.display = "block";
+
+        calibrationBadge.textContent = report.calibration_status;
+        overlayBadge.textContent = report.overlay_source;
+        exportBar.style.display = "flex";
+        renderPrintableScorecard(report);
 
         cardsGrid.innerHTML = "";
         (data.signals || []).forEach(sig => {
           const c = mapCard(sig);
           const el = document.createElement("div");
           el.className = "card";
-          el.innerHTML = `<div class="card-title">${c.title}</div><div class="card-status">${c.status}</div><p class="card-note">${c.note}</p>`;
+          el.innerHTML = `<div class="card-title">${escapeHtml(c.title)}</div><div class="card-status">${escapeHtml(c.status)}</div><p class="card-note">${escapeHtml(c.note)}</p>`;
           cardsGrid.appendChild(el);
         });
         cardsGrid.classList.remove("hidden");
 
-        jsonOut.textContent = JSON.stringify(data, null, 2);
+        jsonOut.textContent = JSON.stringify(report, null, 2);
         techDetails.classList.remove("hidden");
       } catch (err) {
         const isTimeout = err && err.name === "AbortError";
