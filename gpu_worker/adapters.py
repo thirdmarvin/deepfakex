@@ -530,6 +530,54 @@ class AASISTAdapter:
         )
 
 
+def load_ftcn_state_dict_into_model(
+    model: Any,
+    raw_state: dict[str, Any],
+    min_match_ratio: float = 0.90,
+) -> tuple[int, int]:
+    """Load FTCN checkpoint weights into `model.network` (or `model`) with >=90% key-match enforcement.
+
+    `truemediaorg/ml-models/FTCN` saves `Classifier.network.state_dict()` (keys starting
+    with `resnet.*`, without a `network.` prefix), whereas calling `model.load_state_dict`
+    on the outer `ModelBase` wrapper expects `network.resnet.*` and silently loads 0 keys
+    under `strict=False`.
+    """
+    state = raw_state["state_dict"] if isinstance(raw_state, dict) and "state_dict" in raw_state else raw_state
+    if not isinstance(state, dict) or not state:
+        raise RuntimeError("FTCN checkpoint state_dict is empty or invalid.")
+
+    cleaned = {(k[7:] if k.startswith("module.") else k): v for k, v in state.items()}
+    target = getattr(model, "network", model)
+    target_state = target.state_dict()
+    total_keys = len(target_state)
+    if total_keys == 0:
+        raise RuntimeError("FTCN target model has an empty state_dict.")
+
+    # Prefer direct match against `target`; if checkpoint has a `network.` prefix, strip it if that matches better
+    direct_matches = {
+        k: v for k, v in cleaned.items() if k in target_state and tuple(target_state[k].shape) == tuple(v.shape)
+    }
+    stripped = {(k[8:] if k.startswith("network.") else k): v for k, v in cleaned.items()}
+    stripped_matches = {
+        k: v for k, v in stripped.items() if k in target_state and tuple(target_state[k].shape) == tuple(v.shape)
+    }
+    matched = stripped_matches if len(stripped_matches) > len(direct_matches) else direct_matches
+
+    loaded_keys = len(matched)
+    match_ratio = loaded_keys / total_keys
+    if match_ratio < min_match_ratio:
+        sample_ckpt = list(cleaned.keys())[:3]
+        sample_model = list(target_state.keys())[:3]
+        raise RuntimeError(
+            f"FTCN checkpoint key mismatch: matched {loaded_keys}/{total_keys} keys "
+            f"({match_ratio:.1%}) < required {min_match_ratio:.0%}. "
+            f"ckpt_sample={sample_ckpt}, model_sample={sample_model}"
+        )
+
+    target.load_state_dict(matched, strict=(loaded_keys == total_keys))
+    return loaded_keys, total_keys
+
+
 class FTCNAdapter:
     """Cached PyTorch FTCN+TT video/face adapter with explicit no-face & CPU fallback guards."""
 
@@ -539,6 +587,8 @@ class FTCNAdapter:
         self.device = _get_device()
         self._model: Any = None
         self._load_error: str | None = None
+        self._weights_loaded_keys: int = 0
+        self._weights_total_keys: int = 0
 
     @property
     def backend_label(self) -> str:
@@ -577,12 +627,20 @@ class FTCNAdapter:
                 map_location=self.device,
                 weights_only=False,
             )
-            if isinstance(state, dict) and "state_dict" in state:
-                state = state["state_dict"]
-            cleaned = {
-                (k[7:] if k.startswith("module.") else k): v for k, v in state.items()
-            }
-            model.load_state_dict(cleaned, strict=False)
+            loaded_keys, total_keys = load_ftcn_state_dict_into_model(
+                model=model,
+                raw_state=state,
+                min_match_ratio=0.90,
+            )
+            self._weights_loaded_keys = loaded_keys
+            self._weights_total_keys = total_keys
+            logger.info(
+                "Loaded FTCN checkpoint %s into model.network (%d/%d keys, %.1f%%)",
+                self.checkpoint_path,
+                loaded_keys,
+                total_keys,
+                100.0 * loaded_keys / max(1, total_keys),
+            )
             model.to(self.device)
             model.eval()
             self._model = model
@@ -615,6 +673,7 @@ class FTCNAdapter:
         if model is None:
             sig, gray_frames = analyze_video_face_cpu(file_path, media, ffmpeg_bin=ffmpeg_bin)
             if self._load_error:
+                sig.metrics["load_error"] = self._load_error
                 sig.notes = f"{sig.notes} (FTCN load fallback: {self._load_error})"
             return sig, gray_frames
 
@@ -647,6 +706,8 @@ class FTCNAdapter:
                     metrics={
                         "sampled_frames": len(rgb_frames),
                         "faces_detected": 0,
+                        "weights_loaded_keys": self._weights_loaded_keys,
+                        "weights_total_keys": self._weights_total_keys,
                     },
                     notes="No face detected in sampled frames; FTCN video/face check not applicable.",
                 ),
@@ -690,6 +751,8 @@ class FTCNAdapter:
                     "sampled_frames": len(rgb_frames),
                     "faces_detected": len(face_crops),
                     "clip_frames": clip_len,
+                    "weights_loaded_keys": self._weights_loaded_keys,
+                    "weights_total_keys": self._weights_total_keys,
                     "checkpoint": str(self.checkpoint_path.name) if self.checkpoint_path else None,
                 },
                 notes="FTCN+TT PyTorch temporal face-forgery inference completed.",

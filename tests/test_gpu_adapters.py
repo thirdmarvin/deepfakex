@@ -348,4 +348,62 @@ def test_preprocess_aasist_audio_normalizes_clipping_and_filters_silence() -> No
     assert float(np.max(np.abs(short_windows[0]))) <= 1.0
 
 
+def test_ftcn_state_dict_loads_into_model_network_and_rejects_mismatch() -> None:
+    """Regression test: FTCN checkpoint keys (`resnet.*`) must load into `model.network`, not outer wrapper."""
+
+    class _InnerNetwork:
+        def __init__(self) -> None:
+            self._state = {
+                "resnet.s1.weight": np.zeros((3, 3), dtype=np.float32),
+                "resnet.head.weight": np.zeros((1, 4), dtype=np.float32),
+                "resnet.head.bias": np.zeros((1,), dtype=np.float32),
+            }
+            self.loaded_strict: bool | None = None
+
+        def state_dict(self) -> dict[str, np.ndarray]:
+            return dict(self._state)
+
+        def load_state_dict(self, state: dict[str, np.ndarray], strict: bool = True) -> None:
+            self.loaded_strict = strict
+            for k, v in state.items():
+                if k in self._state:
+                    self._state[k] = v
+
+    class _OuterModelBaseWrapper:
+        def __init__(self) -> None:
+            self.network = _InnerNetwork()
+
+        def state_dict(self) -> dict[str, np.ndarray]:
+            return {f"network.{k}": v for k, v in self.network.state_dict().items()}
+
+    # 1. Raw `resnet.*` checkpoint (matches ModelBase.save_models output) loads 3/3 into model.network
+    wrapper = _OuterModelBaseWrapper()
+    ckpt = {
+        "module.resnet.s1.weight": np.ones((3, 3), dtype=np.float32) * 2.0,
+        "module.resnet.head.weight": np.ones((1, 4), dtype=np.float32) * 3.0,
+        "module.resnet.head.bias": np.ones((1,), dtype=np.float32) * 4.0,
+    }
+    loaded, total = adapters_mod.load_ftcn_state_dict_into_model(wrapper, ckpt, min_match_ratio=0.90)
+    assert (loaded, total) == (3, 3)
+    assert wrapper.network.loaded_strict is True
+    assert float(wrapper.network.state_dict()["resnet.head.bias"][0]) == 4.0
+
+    # 2. `network.resnet.*` prefixed checkpoint also loads cleanly into model.network
+    wrapper2 = _OuterModelBaseWrapper()
+    prefixed_ckpt = {
+        "network.resnet.s1.weight": np.ones((3, 3), dtype=np.float32) * 5.0,
+        "network.resnet.head.weight": np.ones((1, 4), dtype=np.float32) * 6.0,
+        "network.resnet.head.bias": np.ones((1,), dtype=np.float32) * 7.0,
+    }
+    loaded2, total2 = adapters_mod.load_ftcn_state_dict_into_model(wrapper2, prefixed_ckpt, min_match_ratio=0.90)
+    assert (loaded2, total2) == (3, 3)
+    assert float(wrapper2.network.state_dict()["resnet.head.bias"][0]) == 7.0
+
+    # 3. Mismatched checkpoint (<90% matched keys) MUST raise RuntimeError instead of silently running random weights
+    wrapper3 = _OuterModelBaseWrapper()
+    bad_ckpt = {"wrong.prefix.weight": np.ones((3, 3), dtype=np.float32)}
+    with pytest.raises(RuntimeError, match="FTCN checkpoint key mismatch"):
+        adapters_mod.load_ftcn_state_dict_into_model(wrapper3, bad_ckpt, min_match_ratio=0.90)
+
+
 
