@@ -10,6 +10,7 @@ import logging
 import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -524,12 +525,76 @@ def query_remote_gpu_backend(
     return None
 
 
+_LOCAL_NEURAL_CACHE: dict[str, Any] = {}
+
+
+def is_local_neural_enabled() -> bool:
+    return os.environ.get("DEEPFAKEX_LOCAL_NEURAL", "").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }
+
+
+def _run_local_neural_detectors(
+    file_path: Path,
+    media: ContainerMetadata,
+    ffmpeg_bin: str | None = None,
+) -> list[DetectorSignal] | None:
+    """Run FTCN + Wav2Vec2/XLSR-SLS locally on CPU ($0.00, zero Modal GPU calls)."""
+    try:
+        repo_root = Path(__file__).resolve().parents[2]
+        if str(repo_root) not in sys.path:
+            sys.path.insert(0, str(repo_root))
+        from gpu_worker.adapters import (  # type: ignore[import-not-found]
+            AASISTAdapter,
+            FTCNAdapter,
+            Wav2Vec2VoiceAdapter,
+            XLSRSLSONNXAdapter,
+            resolve_checkpoint_path,
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Local neural adapters unavailable (%s); using CPU baseline.", exc)
+        return None
+
+    if "ftcn" not in _LOCAL_NEURAL_CACHE:
+        refs_raw = os.environ.get("DEEPFAKEX_REFS_DIR", "").strip()
+        refs_dir = Path(refs_raw).expanduser() if refs_raw else None
+        weights_raw = os.environ.get("DEEPFAKEX_WEIGHTS_DIR", "").strip()
+        weights_dir = Path(weights_raw).expanduser() if weights_raw else (repo_root / "outputs" / "weights")
+
+        ftcn_ckpt = resolve_checkpoint_path("ftcn_tt", weights_dir=weights_dir, refs_dir=refs_dir)
+        aasist_ckpt = resolve_checkpoint_path("aasist", weights_dir=weights_dir, refs_dir=refs_dir)
+        _LOCAL_NEURAL_CACHE["ftcn"] = FTCNAdapter(checkpoint_path=ftcn_ckpt, refs_dir=refs_dir)
+        legacy_aasist = AASISTAdapter(checkpoint_path=aasist_ckpt, refs_dir=refs_dir)
+        xlsr_sls = XLSRSLSONNXAdapter(
+            model_id=os.environ.get("XLSR_SLS_MODEL", "SpeechAntiSpoofingBenchmarks/XLSR-SLS"),
+            cache_dir=os.environ.get("WAV2VEC2_CACHE_DIR", "").strip() or None,
+        )
+        _LOCAL_NEURAL_CACHE["voice"] = Wav2Vec2VoiceAdapter(
+            model_id=os.environ.get("WAV2VEC2_VOICE_MODEL", "garystafford/wav2vec2-deepfake-voice-detector"),
+            cache_dir=os.environ.get("WAV2VEC2_CACHE_DIR", "").strip() or None,
+            legacy_aasist=legacy_aasist,
+            xlsr_sls=xlsr_sls,
+            ensemble_mode=os.environ.get("VOICE_ENSEMBLE_MODE", "weighted"),
+            primary_weight=float(os.environ.get("VOICE_ENSEMBLE_PRIMARY_WEIGHT", "0.75")),
+        )
+
+    ftcn: Any = _LOCAL_NEURAL_CACHE["ftcn"]
+    voice: Any = _LOCAL_NEURAL_CACHE["voice"]
+    video_sig, gray_frames = ftcn.infer(file_path, media, ffmpeg_bin=ffmpeg_bin)
+    audio_sig, pcm = voice.infer(file_path, media, ffmpeg_bin=ffmpeg_bin)
+    lip_sig = analyze_lip_sync_cpu(gray_frames, pcm)
+    return [video_sig, audio_sig, lip_sig]
+
+
 def run_detectors(
     file_path: Path,
     media: ContainerMetadata,
     ffmpeg_bin: str | None = None,
 ) -> list[DetectorSignal]:
-    """Run compression analysis plus either remote GPU PyTorch detectors or CPU baselines."""
+    """Run compression analysis plus remote GPU, local free CPU neural, or CPU baseline detectors."""
     signals: list[DetectorSignal] = [analyze_compression_quality(media)]
 
     backend_url = os.environ.get("DEEPFAKEX_GPU_BACKEND_URL", "").strip()
@@ -548,6 +613,12 @@ def run_detectors(
         )
         if remote_signals:
             signals.extend(remote_signals)
+            return signals
+
+    if is_local_neural_enabled():
+        local_neural_signals = _run_local_neural_detectors(file_path, media, ffmpeg_bin=ffmpeg_bin)
+        if local_neural_signals:
+            signals.extend(local_neural_signals)
             return signals
 
     video_sig, frames = analyze_video_face_cpu(file_path, media, ffmpeg_bin=ffmpeg_bin)

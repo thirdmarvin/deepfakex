@@ -1125,10 +1125,15 @@
           fetch("/analyze", { method: "POST", body: form, signal: controller.signal })
         ]);
         if (!res.ok) {
+          let detail = "";
+          try {
+            const errJson = await res.json();
+            detail = errJson && errJson.detail ? ` (${errJson.detail})` : "";
+          } catch (_e) {}
           errorTitle.textContent = res.status === 503 ? "Analyzer Busy:" : "Upload Error:";
           errorMsg.textContent = res.status === 422
-            ? "Unsupported or unreadable media file."
-            : `Service returned HTTP ${res.status}.`;
+            ? `Unsupported or unreadable media file.${detail}`
+            : `Service returned HTTP ${res.status}.${detail}`;
           errorBanner.style.display = "block";
           sessionPill.textContent = "LIVE FORENSIC SESSION // ERROR";
           return;
