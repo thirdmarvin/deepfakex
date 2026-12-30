@@ -1,0 +1,703 @@
+{
+  "generated_at_utc": "2026-12-30T08:49:04.355513+00:00",
+  "cutoff": 0.65,
+  "resume_log_csv": "C:\\deepfakex\\outputs\\runs\\modal_infer_resume_log.csv",
+  "resume_log_found": true,
+  "scored_clips_total": 200,
+  "scored_real": 100,
+  "scored_fake": 100,
+  "scored_unknown": 0,
+  "integrity": {
+    "csvs_loaded": [
+      "C:\\deepfakex\\outputs\\runs\\fake_45_validation.csv",
+      "C:\\deepfakex\\outputs\\runs\\real_50_validation.csv"
+    ],
+    "total_validation_rows": 200,
+    "valid_for_infer_total": 200,
+    "duplicates_flagged": 0,
+    "unreadable_flagged": 0,
+    "excluded_guard_violations": 0,
+    "invalid_validation_clips": [],
+    "by_csv": {
+      "fake_45_validation.csv": {
+        "exists": true,
+        "rows": 100,
+        "valid_for_infer": 100,
+        "duplicates": 0,
+        "unreadable": 0
+      },
+      "real_50_validation.csv": {
+        "exists": true,
+        "rows": 100,
+        "valid_for_infer": 100,
+        "duplicates": 0,
+        "unreadable": 0
+      }
+    },
+    "failed_in_resume_log": 0,
+    "failed_clips": [],
+    "missing_from_resume_log_count": 0,
+    "missing_from_resume_log": []
+  },
+  "metrics": {
+    "video_face": {
+      "cutoff": 0.65,
+      "roc_auc": 0.95,
+      "tpr_at_cutoff": 0.6,
+      "fpr_at_cutoff": 0.02,
+      "inconclusive_rate_real": 0.01,
+      "inconclusive_rate_fake": 0.24,
+      "real_stats": {
+        "n": 100,
+        "mean": 0.1957,
+        "median": 0.3284,
+        "min": 0.0,
+        "max": 0.9535
+      },
+      "fake_stats": {
+        "n": 100,
+        "mean": 0.7741,
+        "median": 0.9981,
+        "min": 0.3283,
+        "max": 1.0
+      },
+      "threshold_sweep": {
+        "best_youden_j": {
+          "cutoff": 0.33,
+          "tpr": 0.84,
+          "fpr": 0.03,
+          "youden_j": 0.81,
+          "f1": 0.8984,
+          "tp": 84,
+          "fp": 3,
+          "fn": 16
+        },
+        "best_f1": {
+          "cutoff": 0.33,
+          "tpr": 0.84,
+          "fpr": 0.03,
+          "youden_j": 0.81,
+          "f1": 0.8984,
+          "tp": 84,
+          "fp": 3,
+          "fn": 16
+        },
+        "max_tpr_at_fpr_0": null,
+        "max_tpr_at_fpr_le_05": {
+          "cutoff": 0.33,
+          "tpr": 0.84,
+          "fpr": 0.03,
+          "youden_j": 0.81,
+          "f1": 0.8984,
+          "tp": 84,
+          "fp": 3,
+          "fn": 16
+        },
+        "grid": [
+          {
+            "cutoff": 0.2,
+            "tpr": 1.0,
+            "fpr": 0.55,
+            "youden_j": 0.45,
+            "f1": 0.7843,
+            "tp": 100,
+            "fp": 55,
+            "fn": 0
+          },
+          {
+            "cutoff": 0.25,
+            "tpr": 1.0,
+            "fpr": 0.55,
+            "youden_j": 0.45,
+            "f1": 0.7843,
+            "tp": 100,
+            "fp": 55,
+            "fn": 0
+          },
+          {
+            "cutoff": 0.3,
+            "tpr": 1.0,
+            "fpr": 0.54,
+            "youden_j": 0.46,
+            "f1": 0.7874,
+            "tp": 100,
+            "fp": 54,
+            "fn": 0
+          },
+          {
+            "cutoff": 0.35,
+            "tpr": 0.84,
+            "fpr": 0.03,
+            "youden_j": 0.81,
+            "f1": 0.8984,
+            "tp": 84,
+            "fp": 3,
+            "fn": 16
+          },
+          {
+            "cutoff": 0.4,
+            "tpr": 0.84,
+            "fpr": 0.03,
+            "youden_j": 0.81,
+            "f1": 0.8984,
+            "tp": 84,
+            "fp": 3,
+            "fn": 16
+          },
+          {
+            "cutoff": 0.45,
+            "tpr": 0.84,
+            "fpr": 0.03,
+            "youden_j": 0.81,
+            "f1": 0.8984,
+            "tp": 84,
+            "fp": 3,
+            "fn": 16
+          },
+          {
+            "cutoff": 0.5,
+            "tpr": 0.84,
+            "fpr": 0.03,
+            "youden_j": 0.81,
+            "f1": 0.8984,
+            "tp": 84,
+            "fp": 3,
+            "fn": 16
+          },
+          {
+            "cutoff": 0.55,
+            "tpr": 0.84,
+            "fpr": 0.03,
+            "youden_j": 0.81,
+            "f1": 0.8984,
+            "tp": 84,
+            "fp": 3,
+            "fn": 16
+          },
+          {
+            "cutoff": 0.6,
+            "tpr": 0.61,
+            "fpr": 0.03,
+            "youden_j": 0.58,
+            "f1": 0.7439,
+            "tp": 61,
+            "fp": 3,
+            "fn": 39
+          },
+          {
+            "cutoff": 0.65,
+            "tpr": 0.6,
+            "fpr": 0.02,
+            "youden_j": 0.58,
+            "f1": 0.7407,
+            "tp": 60,
+            "fp": 2,
+            "fn": 40
+          },
+          {
+            "cutoff": 0.7,
+            "tpr": 0.57,
+            "fpr": 0.02,
+            "youden_j": 0.55,
+            "f1": 0.717,
+            "tp": 57,
+            "fp": 2,
+            "fn": 43
+          },
+          {
+            "cutoff": 0.75,
+            "tpr": 0.57,
+            "fpr": 0.02,
+            "youden_j": 0.55,
+            "f1": 0.717,
+            "tp": 57,
+            "fp": 2,
+            "fn": 43
+          },
+          {
+            "cutoff": 0.8,
+            "tpr": 0.56,
+            "fpr": 0.02,
+            "youden_j": 0.54,
+            "f1": 0.7089,
+            "tp": 56,
+            "fp": 2,
+            "fn": 44
+          }
+        ]
+      },
+      "histogram": [
+        {
+          "range": "[0.00, 0.05)",
+          "real": 45,
+          "fake": 0
+        },
+        {
+          "range": "[0.25, 0.30)",
+          "real": 1,
+          "fake": 0
+        },
+        {
+          "range": "[0.30, 0.35)",
+          "real": 51,
+          "fake": 16
+        },
+        {
+          "range": "[0.55, 0.60)",
+          "real": 0,
+          "fake": 23
+        },
+        {
+          "range": "[0.60, 0.65)",
+          "real": 1,
+          "fake": 1
+        },
+        {
+          "range": "[0.65, 0.70)",
+          "real": 0,
+          "fake": 3
+        },
+        {
+          "range": "[0.75, 0.80)",
+          "real": 0,
+          "fake": 1
+        },
+        {
+          "range": "[0.90, 0.95)",
+          "real": 1,
+          "fake": 1
+        },
+        {
+          "range": "[0.95, 1.00)",
+          "real": 1,
+          "fake": 55
+        }
+      ]
+    },
+    "audio_spectrogram": {
+      "cutoff": 0.65,
+      "roc_auc": null,
+      "tpr_at_cutoff": 0.0,
+      "fpr_at_cutoff": null,
+      "inconclusive_rate_real": null,
+      "inconclusive_rate_fake": 0.0,
+      "real_stats": {
+        "n": 0,
+        "mean": null,
+        "median": null,
+        "min": null,
+        "max": null
+      },
+      "fake_stats": {
+        "n": 5,
+        "mean": 0.0043,
+        "median": 0.0042,
+        "min": 0.0016,
+        "max": 0.0062
+      },
+      "threshold_sweep": {
+        "best_youden_j": null,
+        "best_f1": null,
+        "max_tpr_at_fpr_0": null,
+        "max_tpr_at_fpr_le_05": null,
+        "grid": []
+      },
+      "histogram": [
+        {
+          "range": "[0.00, 0.05)",
+          "real": 0,
+          "fake": 5
+        }
+      ]
+    },
+    "fused": {
+      "cutoff": 0.65,
+      "roc_auc": 0.9485,
+      "tpr_at_cutoff": 0.55,
+      "fpr_at_cutoff": 0.02,
+      "inconclusive_rate_real": 0.01,
+      "inconclusive_rate_fake": 0.29,
+      "real_stats": {
+        "n": 100,
+        "mean": 0.1957,
+        "median": 0.3284,
+        "min": 0.0,
+        "max": 0.9535
+      },
+      "fake_stats": {
+        "n": 100,
+        "mean": 0.7539,
+        "median": 0.9718,
+        "min": 0.3283,
+        "max": 1.0
+      },
+      "threshold_sweep": {
+        "best_youden_j": {
+          "cutoff": 0.33,
+          "tpr": 0.84,
+          "fpr": 0.03,
+          "youden_j": 0.81,
+          "f1": 0.8984,
+          "tp": 84,
+          "fp": 3,
+          "fn": 16
+        },
+        "best_f1": {
+          "cutoff": 0.33,
+          "tpr": 0.84,
+          "fpr": 0.03,
+          "youden_j": 0.81,
+          "f1": 0.8984,
+          "tp": 84,
+          "fp": 3,
+          "fn": 16
+        },
+        "max_tpr_at_fpr_0": null,
+        "max_tpr_at_fpr_le_05": {
+          "cutoff": 0.33,
+          "tpr": 0.84,
+          "fpr": 0.03,
+          "youden_j": 0.81,
+          "f1": 0.8984,
+          "tp": 84,
+          "fp": 3,
+          "fn": 16
+        },
+        "grid": [
+          {
+            "cutoff": 0.2,
+            "tpr": 1.0,
+            "fpr": 0.55,
+            "youden_j": 0.45,
+            "f1": 0.7843,
+            "tp": 100,
+            "fp": 55,
+            "fn": 0
+          },
+          {
+            "cutoff": 0.25,
+            "tpr": 1.0,
+            "fpr": 0.55,
+            "youden_j": 0.45,
+            "f1": 0.7843,
+            "tp": 100,
+            "fp": 55,
+            "fn": 0
+          },
+          {
+            "cutoff": 0.3,
+            "tpr": 1.0,
+            "fpr": 0.54,
+            "youden_j": 0.46,
+            "f1": 0.7874,
+            "tp": 100,
+            "fp": 54,
+            "fn": 0
+          },
+          {
+            "cutoff": 0.35,
+            "tpr": 0.84,
+            "fpr": 0.03,
+            "youden_j": 0.81,
+            "f1": 0.8984,
+            "tp": 84,
+            "fp": 3,
+            "fn": 16
+          },
+          {
+            "cutoff": 0.4,
+            "tpr": 0.84,
+            "fpr": 0.03,
+            "youden_j": 0.81,
+            "f1": 0.8984,
+            "tp": 84,
+            "fp": 3,
+            "fn": 16
+          },
+          {
+            "cutoff": 0.45,
+            "tpr": 0.84,
+            "fpr": 0.03,
+            "youden_j": 0.81,
+            "f1": 0.8984,
+            "tp": 84,
+            "fp": 3,
+            "fn": 16
+          },
+          {
+            "cutoff": 0.5,
+            "tpr": 0.84,
+            "fpr": 0.03,
+            "youden_j": 0.81,
+            "f1": 0.8984,
+            "tp": 84,
+            "fp": 3,
+            "fn": 16
+          },
+          {
+            "cutoff": 0.55,
+            "tpr": 0.84,
+            "fpr": 0.03,
+            "youden_j": 0.81,
+            "f1": 0.8984,
+            "tp": 84,
+            "fp": 3,
+            "fn": 16
+          },
+          {
+            "cutoff": 0.6,
+            "tpr": 0.56,
+            "fpr": 0.03,
+            "youden_j": 0.53,
+            "f1": 0.7044,
+            "tp": 56,
+            "fp": 3,
+            "fn": 44
+          },
+          {
+            "cutoff": 0.65,
+            "tpr": 0.55,
+            "fpr": 0.02,
+            "youden_j": 0.53,
+            "f1": 0.7006,
+            "tp": 55,
+            "fp": 2,
+            "fn": 45
+          },
+          {
+            "cutoff": 0.7,
+            "tpr": 0.52,
+            "fpr": 0.02,
+            "youden_j": 0.5,
+            "f1": 0.6753,
+            "tp": 52,
+            "fp": 2,
+            "fn": 48
+          },
+          {
+            "cutoff": 0.75,
+            "tpr": 0.52,
+            "fpr": 0.02,
+            "youden_j": 0.5,
+            "f1": 0.6753,
+            "tp": 52,
+            "fp": 2,
+            "fn": 48
+          },
+          {
+            "cutoff": 0.8,
+            "tpr": 0.51,
+            "fpr": 0.02,
+            "youden_j": 0.49,
+            "f1": 0.6667,
+            "tp": 51,
+            "fp": 2,
+            "fn": 49
+          }
+        ]
+      },
+      "histogram": [
+        {
+          "range": "[0.00, 0.05)",
+          "real": 45,
+          "fake": 0
+        },
+        {
+          "range": "[0.25, 0.30)",
+          "real": 1,
+          "fake": 0
+        },
+        {
+          "range": "[0.30, 0.35)",
+          "real": 51,
+          "fake": 16
+        },
+        {
+          "range": "[0.55, 0.60)",
+          "real": 0,
+          "fake": 28
+        },
+        {
+          "range": "[0.60, 0.65)",
+          "real": 1,
+          "fake": 1
+        },
+        {
+          "range": "[0.65, 0.70)",
+          "real": 0,
+          "fake": 3
+        },
+        {
+          "range": "[0.75, 0.80)",
+          "real": 0,
+          "fake": 1
+        },
+        {
+          "range": "[0.90, 0.95)",
+          "real": 1,
+          "fake": 1
+        },
+        {
+          "range": "[0.95, 1.00)",
+          "real": 1,
+          "fake": 50
+        }
+      ]
+    }
+  },
+  "per_generator": [
+    {
+      "label": "fake",
+      "generator": "FF++_Deepfakes",
+      "count": 17,
+      "video_face_mean": 0.9541,
+      "video_face_median": 0.9999,
+      "video_face_tpr_at_cutoff": 0.9412,
+      "audio_mean": null,
+      "fused_mean": 0.9541,
+      "fused_tpr_at_cutoff": 0.9412
+    },
+    {
+      "label": "fake",
+      "generator": "FF++_Face2Face",
+      "count": 14,
+      "video_face_mean": 0.9584,
+      "video_face_median": 0.9995,
+      "video_face_tpr_at_cutoff": 1.0,
+      "audio_mean": null,
+      "fused_mean": 0.9584,
+      "fused_tpr_at_cutoff": 1.0
+    },
+    {
+      "label": "fake",
+      "generator": "FF++_FaceSwap",
+      "count": 14,
+      "video_face_mean": 0.9999,
+      "video_face_median": 0.9999,
+      "video_face_tpr_at_cutoff": 1.0,
+      "audio_mean": null,
+      "fused_mean": 0.9999,
+      "fused_tpr_at_cutoff": 1.0
+    },
+    {
+      "label": "fake",
+      "generator": "FF++_NeuralTextures",
+      "count": 11,
+      "video_face_mean": 0.9695,
+      "video_face_median": 0.9998,
+      "video_face_tpr_at_cutoff": 1.0,
+      "audio_mean": null,
+      "fused_mean": 0.9695,
+      "fused_tpr_at_cutoff": 1.0
+    },
+    {
+      "label": "fake",
+      "generator": "unspecified_fake",
+      "count": 44,
+      "video_face_mean": 0.5251,
+      "video_face_median": 0.5594,
+      "video_face_tpr_at_cutoff": 0.1136,
+      "audio_mean": 0.0043,
+      "fused_mean": 0.4794,
+      "fused_tpr_at_cutoff": 0.0
+    },
+    {
+      "label": "real",
+      "generator": "FF++_Original",
+      "count": 51,
+      "video_face_mean": 0.0681,
+      "video_face_median": 0.0007,
+      "video_face_fpr_at_cutoff": 0.0392,
+      "audio_mean": null,
+      "fused_mean": 0.0681,
+      "fused_fpr_at_cutoff": 0.0392
+    },
+    {
+      "label": "real",
+      "generator": "unspecified_real",
+      "count": 49,
+      "video_face_mean": 0.3285,
+      "video_face_median": 0.3285,
+      "video_face_fpr_at_cutoff": 0.0,
+      "audio_mean": null,
+      "fused_mean": 0.3285,
+      "fused_fpr_at_cutoff": 0.0
+    }
+  ],
+  "outliers": {
+    "highest_real_video_face": [
+      {
+        "filename": "084.mp4",
+        "generator": "FF++_Original",
+        "video_face": 0.9535,
+        "audio_spectrogram": null,
+        "fused": 0.9535
+      },
+      {
+        "filename": "096.mp4",
+        "generator": "FF++_Original",
+        "video_face": 0.9219,
+        "audio_spectrogram": null,
+        "fused": 0.9219
+      },
+      {
+        "filename": "094.mp4",
+        "generator": "FF++_Original",
+        "video_face": 0.6231,
+        "audio_spectrogram": null,
+        "fused": 0.6231
+      },
+      {
+        "filename": "014.mp4",
+        "generator": "unspecified_real",
+        "video_face": 0.329,
+        "audio_spectrogram": null,
+        "fused": 0.329
+      },
+      {
+        "filename": "086.mp4",
+        "generator": "FF++_Original",
+        "video_face": 0.329,
+        "audio_spectrogram": null,
+        "fused": 0.329
+      }
+    ],
+    "lowest_fake_video_face": [
+      {
+        "filename": "01_15__meeting_serious__02HILKYO.mp4",
+        "generator": "unspecified_fake",
+        "video_face": 0.3283,
+        "audio_spectrogram": null,
+        "fused": 0.3283
+      },
+      {
+        "filename": "01_27__meeting_serious__ZYCZ30C0.mp4",
+        "generator": "unspecified_fake",
+        "video_face": 0.3283,
+        "audio_spectrogram": null,
+        "fused": 0.3283
+      },
+      {
+        "filename": "01_15__exit_phone_room__02HILKYO.mp4",
+        "generator": "unspecified_fake",
+        "video_face": 0.3285,
+        "audio_spectrogram": null,
+        "fused": 0.3285
+      },
+      {
+        "filename": "01_20__walk_down_hall_angry__FW94AIMJ.mp4",
+        "generator": "unspecified_fake",
+        "video_face": 0.3285,
+        "audio_spectrogram": null,
+        "fused": 0.3285
+      },
+      {
+        "filename": "01_21__talking_angry_couch__03X7CELV.mp4",
+        "generator": "unspecified_fake",
+        "video_face": 0.3285,
+        "audio_spectrogram": null,
+        "fused": 0.3285
+      }
+    ]
+  }
+}
