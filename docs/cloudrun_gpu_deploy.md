@@ -25,9 +25,61 @@ This guide deploys [`gpu_worker/cloudrun_server.py`](../gpu_worker/cloudrun_serv
 
 `GET /healthz` returns **HTTP 503** while weights are loading (or if any weight fails) and returns **HTTP 200** only once all four are loaded in memory.
 
-## Prerequisites (Standard Billed GCP Project)
+---
 
-Ensure Cloud Run, Cloud Build, and Artifact Registry APIs are enabled and an Artifact Registry Docker repository exists in your chosen L4-capable region (e.g., `us-central1` or `europe-west4`):
+## Option A: Deploy via Google Cloud Shell (No Local `gcloud` Needed on Windows)
+
+If your Windows PC does not have `gcloud` installed, open [Google Cloud Shell](https://console.cloud.google.com/?cloudshell=true&utm_source=antigravity) in your browser and run:
+
+```bash
+# 1. Clone (or update) the repo inside Cloud Shell
+if [ -d ~/deepfakex ]; then
+  cd ~/deepfakex && git pull origin main
+else
+  git clone https://github.com/thirdmarvin/deepfakex.git ~/deepfakex && cd ~/deepfakex
+fi
+
+# 2. Set your billed GCP project & L4-capable region (us-central1 or europe-west4)
+export PROJECT_ID="$(gcloud config get-value project --quiet)"
+export REGION="us-central1"
+echo "Using PROJECT_ID=${PROJECT_ID}, REGION=${REGION}"
+
+# 3. Create Artifact Registry Docker repo (skip if it already exists)
+gcloud artifacts repositories describe deepfakex \
+  --project="${PROJECT_ID}" \
+  --location="${REGION}" \
+  --quiet >/dev/null 2>&1 || \
+gcloud artifacts repositories create deepfakex \
+  --project="${PROJECT_ID}" \
+  --repository-format=docker \
+  --location="${REGION}" \
+  --quiet
+
+# 4. Build image via Cloud Build & deploy to Cloud Run + NVIDIA L4
+PROJECT_ID="${PROJECT_ID}" REGION="${REGION}" ./scripts/deploy_cloudrun_gpu.sh
+
+# 5. Verify /healthz (HTTP 200 only after all 4 weights load) & print URL + token
+export CLOUDRUN_URL="$(gcloud run services describe deepfakex-gpu-worker \
+  --project="${PROJECT_ID}" \
+  --region="${REGION}" \
+  --format="value(status.url)" \
+  --quiet)"
+export ID_TOKEN="$(gcloud auth print-identity-token --quiet)"
+
+curl -fsS -H "Authorization: Bearer ${ID_TOKEN}" "${CLOUDRUN_URL}/healthz"
+echo ""
+echo "CLOUDRUN_URL=${CLOUDRUN_URL}"
+echo "ID_TOKEN=${ID_TOKEN}"
+```
+
+> **Note:** Identity tokens expire after ~1 hour. Re-run `gcloud auth print-identity-token --quiet` in Cloud Shell if you need a fresh token later.
+
+---
+
+## Option B: Deploy from a Machine with `gcloud` Installed
+
+### Prerequisites (Standard Billed GCP Project)
+Ensure Cloud Run, Cloud Build, and Artifact Registry APIs are enabled and create the `deepfakex` Docker repository:
 
 ```bash
 gcloud artifacts repositories create deepfakex \
@@ -37,14 +89,12 @@ gcloud artifacts repositories create deepfakex \
   --quiet
 ```
 
-## Build & Deploy
-
 ### Bash / Linux / macOS
 ```bash
 PROJECT_ID="your-gcp-project" REGION="us-central1" ./scripts/deploy_cloudrun_gpu.sh
 ```
 
-### Windows PowerShell (`C:\deepfakex`)
+### Windows PowerShell (`C:\deepfakex`, if `gcloud` is installed)
 ```powershell
 $PROJECT_ID = "your-gcp-project"
 $REGION = "us-central1"
@@ -72,18 +122,22 @@ gcloud run deploy $SERVICE `
   --quiet
 ```
 
-## Verify `/healthz` and Run Modal vs. Cloud Run Parity Check
+---
+
+## Run Modal vs. Cloud Run GPU Parity Check from Windows PowerShell
+
+Once you have `CLOUDRUN_URL` and `ID_TOKEN` from Cloud Shell, run the parity check locally from `C:\deepfakex` (no local `gcloud` required):
 
 ```powershell
-$CLOUDRUN_URL = (gcloud run services describe deepfakex-gpu-worker --project=$PROJECT_ID --region=$REGION --format="value(status.url)" --quiet).Trim()
-$ID_TOKEN = (gcloud auth print-identity-token --quiet).Trim()
+cd C:\deepfakex
+.\.venv\Scripts\Activate.ps1
+git pull origin main
 
-# 1. Readiness check (HTTP 200 only after all weights are loaded)
-curl.exe -fsS -H "Authorization: Bearer $ID_TOKEN" "$CLOUDRUN_URL/healthz"
+$CLOUDRUN_URL = "<PASTE_CLOUDRUN_URL>"
+$ID_TOKEN = "<PASTE_ID_TOKEN>"
 
-# 2. Modal vs. Cloud Run GPU parity check on fake.mp4
 python scripts/parity_check.py `
-  --clip fake.mp4 `
+  --clip "samples/calibration/Heygen fake sample/fake.mp4" `
   --modal-url "https://thirdmarvin--deepfakex-web-fastapi-app.us-east.modal.run" `
   --cloudrun-url "$CLOUDRUN_URL" `
   --cloudrun-token "$ID_TOKEN" `

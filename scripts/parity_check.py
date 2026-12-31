@@ -12,7 +12,7 @@ Compares:
 
 Usage:
     python scripts/parity_check.py \\
-        --clip fake.mp4 \\
+        --clip "samples/calibration/Heygen fake sample/fake.mp4" \\
         --modal-url https://thirdmarvin--deepfakex-web-fastapi-app.us-east.modal.run \\
         --cloudrun-url https://deepfakex-gpu-worker-xxxx.a.run.app \\
         --tol 0.01
@@ -237,7 +237,12 @@ def _format_markdown_table(comparison: dict[str, Any]) -> str:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="DeepfakeX Modal vs. Cloud Run GPU parity check")
-    parser.add_argument("--clip", type=Path, default=Path("fake.mp4"), help="Path to test clip (default: fake.mp4)")
+    parser.add_argument(
+        "--clip",
+        type=Path,
+        default=Path("samples/calibration/Heygen fake sample/fake.mp4"),
+        help='Path to test clip (default: "samples/calibration/Heygen fake sample/fake.mp4")',
+    )
     parser.add_argument("--modal-url", default=os.environ.get("DEEPFAKEX_MODAL_URL", DEFAULT_MODAL_URL))
     parser.add_argument(
         "--modal-endpoint",
