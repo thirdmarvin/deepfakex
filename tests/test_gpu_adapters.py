@@ -471,5 +471,28 @@ def test_estimate_nonreflective_similarity_2x3_and_clip_locked_windows() -> None
     assert all(abs(windows_short[0][i + 1] - windows_short[0][i]) <= 1 for i in range(31))
 
 
+def test_worker_url_env_var_swap_and_modal_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    """DEEPFAKEX_WORKER_URL configures the GPU worker with a single env var and takes precedence over legacy alias."""
+    from deepfakex.detectors import get_gpu_backend_url, is_gpu_backend_configured
+
+    monkeypatch.delenv("DEEPFAKEX_WORKER_URL", raising=False)
+    monkeypatch.delenv("DEEPFAKEX_GPU_BACKEND_URL", raising=False)
+    assert get_gpu_backend_url() == ""
+    assert is_gpu_backend_configured() is False
+
+    # Legacy alias still works
+    monkeypatch.setenv(
+        "DEEPFAKEX_GPU_BACKEND_URL",
+        "https://thirdmarvin--deepfakex-gpu-worker-fastapi-app.us-east.modal.run",
+    )
+    assert get_gpu_backend_url() == "https://thirdmarvin--deepfakex-gpu-worker-fastapi-app.us-east.modal.run"
+    assert is_gpu_backend_configured() is True
+
+    # DEEPFAKEX_WORKER_URL overrides for single-env-var Cloud Run swap
+    monkeypatch.setenv("DEEPFAKEX_WORKER_URL", "https://deepfakex-gpu-worker-example.a.run.app")
+    assert get_gpu_backend_url() == "https://deepfakex-gpu-worker-example.a.run.app"
+    assert is_gpu_backend_configured() is True
+
+
 
 

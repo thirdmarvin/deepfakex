@@ -29,8 +29,16 @@ class GPUBackendError(RuntimeError):
     """Raised when DEEPFAKEX_REQUIRE_GPU=1 and remote GPU inference fails or is unconfigured."""
 
 
+def get_gpu_backend_url() -> str:
+    """Resolve remote GPU worker URL from DEEPFAKEX_WORKER_URL (preferred) or DEEPFAKEX_GPU_BACKEND_URL."""
+    return (
+        os.environ.get("DEEPFAKEX_WORKER_URL", "").strip()
+        or os.environ.get("DEEPFAKEX_GPU_BACKEND_URL", "").strip()
+    )
+
+
 def is_gpu_backend_configured() -> bool:
-    return bool(os.environ.get("DEEPFAKEX_GPU_BACKEND_URL", "").strip())
+    return bool(get_gpu_backend_url())
 
 
 def is_gpu_required() -> bool:
@@ -597,11 +605,14 @@ def run_detectors(
     """Run compression analysis plus remote GPU, local free CPU neural, or CPU baseline detectors."""
     signals: list[DetectorSignal] = [analyze_compression_quality(media)]
 
-    backend_url = os.environ.get("DEEPFAKEX_GPU_BACKEND_URL", "").strip()
+    backend_url = get_gpu_backend_url()
     require_gpu = is_gpu_required()
 
     if require_gpu and not backend_url:
-        msg = "DEEPFAKEX_REQUIRE_GPU=1 is set, but DEEPFAKEX_GPU_BACKEND_URL is not configured."
+        msg = (
+            "DEEPFAKEX_REQUIRE_GPU=1 is set, but neither DEEPFAKEX_WORKER_URL "
+            "nor DEEPFAKEX_GPU_BACKEND_URL is configured."
+        )
         logger.error(msg)
         raise GPUBackendError(msg)
 

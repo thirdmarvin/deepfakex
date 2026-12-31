@@ -40,6 +40,12 @@ def _resolve_deploy_git_commit() -> str:
     return "unknown"
 
 
+ACTIVE_GPU_WORKER_URL = (
+    os.environ.get("DEEPFAKEX_WORKER_URL", "").strip()
+    or os.environ.get("DEEPFAKEX_GPU_BACKEND_URL", "").strip()
+    or DEFAULT_GPU_WORKER_URL
+)
+
 image = (
     modal.Image.debian_slim(python_version="3.11")
     .apt_install("ffmpeg")
@@ -52,9 +58,8 @@ image = (
                 "DEEPFAKEX_ENABLE_MATH_TELEMETRY", "1"
             ),
             "DEEPFAKEX_OUTPUTS_DIR": "/tmp/deepfakex_outputs",
-            "DEEPFAKEX_GPU_BACKEND_URL": os.environ.get(
-                "DEEPFAKEX_GPU_BACKEND_URL", DEFAULT_GPU_WORKER_URL
-            ),
+            "DEEPFAKEX_WORKER_URL": ACTIVE_GPU_WORKER_URL,
+            "DEEPFAKEX_GPU_BACKEND_URL": ACTIVE_GPU_WORKER_URL,
             "DEEPFAKEX_GPU_TIMEOUT_SEC": os.environ.get(
                 "DEEPFAKEX_GPU_TIMEOUT_SEC", "240"
             ),

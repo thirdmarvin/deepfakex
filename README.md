@@ -19,6 +19,15 @@ Standalone dual-mode forensic deepfake detection prototype combining video-face 
 
 ---
 
+## Active GPU Inference Backend
+
+- **Active Web UI & API Gateway (Modal):** `https://thirdmarvin--deepfakex-web-fastapi-app.us-east.modal.run` (`web_app/modal_web.py`)
+- **Active GPU Worker (Modal):** `https://thirdmarvin--deepfakex-gpu-worker-fastapi-app.us-east.modal.run` (`gpu_worker/modal_app.py`)
+- **Single-Env-Var Backend Switch:** Configure `DEEPFAKEX_WORKER_URL` (see `.env.example`, with `DEEPFAKEX_GPU_BACKEND_URL` supported as a backwards-compatible alias) to swap GPU workers with zero code changes.
+- **Parked Cloud Run GPU Backup:** `gpu_worker/Dockerfile.cloudrun`, `gpu_worker/cloudrun_server.py`, `docs/cloudrun_gpu_deploy.md`, and the pre-built Artifact Registry image (`us-central1-docker.pkg.dev/sixth-arc-1vg3r/deepfakex/deepfakex-gpu-worker:2a98b4c`) remain intact and ready once NVIDIA L4 quota opens on project `sixth-arc-1vg3r` (currently `0` due to `NOT_ENOUGH_USAGE_HISTORY`).
+
+---
+
 ## Architecture & Safeguards
 
 - **Dual-Mode Detection:** FastAPI backend orchestrating Modal GPU workers (FTCN+TT for video-face analysis and AASIST for audio analysis).
