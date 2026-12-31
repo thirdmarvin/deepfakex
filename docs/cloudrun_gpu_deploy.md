@@ -27,6 +27,67 @@ This guide deploys [`gpu_worker/cloudrun_server.py`](../gpu_worker/cloudrun_serv
 
 ---
 
+## Post-Quota Deploy (No Rebuild)
+
+The GPU container image is already built and pushed to Artifact Registry:
+`us-central1-docker.pkg.dev/sixth-arc-1vg3r/deepfakex/deepfakex-gpu-worker:2a98b4c`
+
+Once your NVIDIA L4 quota request is approved in Google Cloud Console, **you do not need to rebuild the Docker image**.
+
+### 1. Check `run.googleapis.com` GPU Quota IDs & Current Limits
+```bash
+gcloud quotas info list \
+  --service=run.googleapis.com \
+  --project="sixth-arc-1vg3r" \
+  --filter="quotaId~gpu OR metric~gpu" \
+  --limit=50 \
+  --format="table(quotaId,metricDisplayName,dimensionsInfos)" \
+  --quiet
+```
+
+### 2. Deploy the Already-Built Image Directly (Cloud Shell)
+Override `IMAGE_URI` if you ever want to deploy a different pre-built Artifact Registry tag without rebuilding:
+
+```bash
+export PROJECT_ID="sixth-arc-1vg3r"
+export REGION="us-central1"
+export SERVICE_NAME="deepfakex-gpu-worker"
+export IMAGE_URI="${IMAGE_URI:-us-central1-docker.pkg.dev/sixth-arc-1vg3r/deepfakex/deepfakex-gpu-worker:2a98b4c}"
+
+CLOUDSDK_CORE_INTERACTIVE_UX_STYLE=OFF gcloud run deploy "${SERVICE_NAME}" \
+  --project="${PROJECT_ID}" \
+  --region="${REGION}" \
+  --image="${IMAGE_URI}" \
+  --gpu=1 \
+  --gpu-type=nvidia-l4 \
+  --no-gpu-zonal-redundancy \
+  --cpu=4 \
+  --memory=16Gi \
+  --no-cpu-throttling \
+  --concurrency=1 \
+  --min-instances=0 \
+  --max-instances=1 \
+  --no-allow-unauthenticated \
+  --port=8080 \
+  --timeout=300 \
+  --set-env-vars="DEEPFAKEX_GIT_COMMIT=2a98b4c,DEEPFAKEX_ENABLE_MATH_TELEMETRY=1" \
+  --quiet
+
+export CLOUDRUN_URL="$(gcloud run services describe "${SERVICE_NAME}" \
+  --project="${PROJECT_ID}" \
+  --region="${REGION}" \
+  --format="value(status.url)" \
+  --quiet)"
+
+curl -fsS -H "Authorization: Bearer $(gcloud auth print-identity-token --quiet)" "${CLOUDRUN_URL}/healthz"
+echo ""
+echo "CLOUDRUN_URL=${CLOUDRUN_URL}"
+```
+
+> **Optional `IMAGE_URI` override:** Set `export IMAGE_URI="us-central1-docker.pkg.dev/sixth-arc-1vg3r/deepfakex/deepfakex-gpu-worker:<TAG>"` before running the command above to deploy any pre-built image tag directly without triggering Cloud Build or rebuilding `Dockerfile.cloudrun`.
+
+---
+
 ## Option A: Deploy via Google Cloud Shell (No Local `gcloud` Needed on Windows)
 
 If your Windows PC does not have `gcloud` installed, open [Google Cloud Shell](https://console.cloud.google.com/?cloudshell=true&utm_source=antigravity) and run:
