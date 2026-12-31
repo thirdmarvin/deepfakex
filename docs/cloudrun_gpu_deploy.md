@@ -29,7 +29,7 @@ This guide deploys [`gpu_worker/cloudrun_server.py`](../gpu_worker/cloudrun_serv
 
 ## Option A: Deploy via Google Cloud Shell (No Local `gcloud` Needed on Windows)
 
-If your Windows PC does not have `gcloud` installed, open [Google Cloud Shell](https://console.cloud.google.com/?cloudshell=true&utm_source=antigravity) in your browser and run:
+If your Windows PC does not have `gcloud` installed, open [Google Cloud Shell](https://console.cloud.google.com/?cloudshell=true&utm_source=antigravity) and run:
 
 ```bash
 # 1. Clone (or update) the repo inside Cloud Shell
@@ -40,63 +40,68 @@ else
 fi
 
 # 2. Set your billed GCP project & L4-capable region (us-central1 or europe-west4)
-export PROJECT_ID="$(gcloud config get-value project --quiet)"
+export PROJECT_ID="sixth-arc-1vg3r"
 export REGION="us-central1"
-echo "Using PROJECT_ID=${PROJECT_ID}, REGION=${REGION}"
 
-# 3. Create Artifact Registry Docker repo (skip if it already exists)
-gcloud artifacts repositories describe deepfakex \
-  --project="${PROJECT_ID}" \
-  --location="${REGION}" \
-  --quiet >/dev/null 2>&1 || \
-gcloud artifacts repositories create deepfakex \
-  --project="${PROJECT_ID}" \
-  --repository-format=docker \
-  --location="${REGION}" \
-  --quiet
+# 3. Enable required APIs if missing, create Artifact Registry repo, build image, and deploy to Cloud Run L4
+PROJECT_ID="${PROJECT_ID}" REGION="${REGION}" ENABLE_APIS=1 ./scripts/deploy_cloudrun_gpu.sh
 
-# 4. Build image via Cloud Build & deploy to Cloud Run + NVIDIA L4
-PROJECT_ID="${PROJECT_ID}" REGION="${REGION}" ./scripts/deploy_cloudrun_gpu.sh
-
-# 5. Verify /healthz (HTTP 200 only after all 4 weights load) & print URL + token
+# 4. Verify /healthz (HTTP 200 only after all 4 weights load) & print the real https://...run.app URL
 export CLOUDRUN_URL="$(gcloud run services describe deepfakex-gpu-worker \
   --project="${PROJECT_ID}" \
   --region="${REGION}" \
   --format="value(status.url)" \
   --quiet)"
-export ID_TOKEN="$(gcloud auth print-identity-token --quiet)"
 
-curl -fsS -H "Authorization: Bearer ${ID_TOKEN}" "${CLOUDRUN_URL}/healthz"
+curl -fsS -H "Authorization: Bearer $(gcloud auth print-identity-token --quiet)" "${CLOUDRUN_URL}/healthz"
 echo ""
 echo "CLOUDRUN_URL=${CLOUDRUN_URL}"
-echo "ID_TOKEN=${ID_TOKEN}"
 ```
 
-> **Note:** Identity tokens expire after ~1 hour. Re-run `gcloud auth print-identity-token --quiet` in Cloud Shell if you need a fresh token later.
+When you are ready to run the Windows parity check, mint a fresh token right before running (never paste `ID_TOKEN` into chat):
+
+```bash
+gcloud auth print-identity-token --quiet
+```
+
+> **Note:** Identity tokens expire after ~1 hour.
+
+---
+
+## Troubleshooting: Empty `CLOUDRUN_URL`
+
+If `CLOUDRUN_URL=` prints empty after running commands in Cloud Shell:
+
+1. **Check whether `deepfakex-gpu-worker` exists in any region:**
+   ```bash
+   gcloud run services list --project=sixth-arc-1vg3r --limit=20 --quiet
+   ```
+   If it appears in another region (e.g., `europe-west4`), update `export REGION="<that-region>"`.
+2. **Check whether the build or deploy step failed:**
+   - Ensure billing is active on `sixth-arc-1vg3r` and APIs (`run.googleapis.com`, `cloudbuild.googleapis.com`, `artifactregistry.googleapis.com`) are enabled (`ENABLE_APIS=1` handles API enablement automatically).
+   - Inspect recent Cloud Build logs:
+     ```bash
+     gcloud builds list --project=sixth-arc-1vg3r --region=us-central1 --limit=5 --quiet
+     ```
+3. **Check `nvidia-l4` GPU quota / regional availability:**
+   - Cloud Run L4 GPUs require billing + L4 GPU quota in the target region (`us-central1`, `europe-west4`, `us-east4`, or `asia-southeast1`).
+   - If `us-central1` reports GPU quota/capacity error, retry with `REGION="europe-west4"`:
+     ```bash
+     PROJECT_ID="sixth-arc-1vg3r" REGION="europe-west4" ENABLE_APIS=1 ./scripts/deploy_cloudrun_gpu.sh
+     ```
 
 ---
 
 ## Option B: Deploy from a Machine with `gcloud` Installed
 
-### Prerequisites (Standard Billed GCP Project)
-Ensure Cloud Run, Cloud Build, and Artifact Registry APIs are enabled and create the `deepfakex` Docker repository:
-
-```bash
-gcloud artifacts repositories create deepfakex \
-  --project="${PROJECT_ID}" \
-  --repository-format=docker \
-  --location="${REGION}" \
-  --quiet
-```
-
 ### Bash / Linux / macOS
 ```bash
-PROJECT_ID="your-gcp-project" REGION="us-central1" ./scripts/deploy_cloudrun_gpu.sh
+PROJECT_ID="sixth-arc-1vg3r" REGION="us-central1" ENABLE_APIS=1 ./scripts/deploy_cloudrun_gpu.sh
 ```
 
 ### Windows PowerShell (`C:\deepfakex`, if `gcloud` is installed)
 ```powershell
-$PROJECT_ID = "your-gcp-project"
+$PROJECT_ID = "sixth-arc-1vg3r"
 $REGION = "us-central1"
 $SERVICE = "deepfakex-gpu-worker"
 $GIT_COMMIT = (git rev-parse --short HEAD).Trim()
@@ -126,7 +131,7 @@ gcloud run deploy $SERVICE `
 
 ## Run Modal vs. Cloud Run GPU Parity Check from Windows PowerShell
 
-Once you have `CLOUDRUN_URL` and `ID_TOKEN` from Cloud Shell, run the parity check locally from `C:\deepfakex` (no local `gcloud` required):
+Once you have the real `https://...run.app` `CLOUDRUN_URL` and a freshly minted `ID_TOKEN` from Cloud Shell, run locally from `C:\deepfakex` (no local `gcloud` required):
 
 ```powershell
 cd C:\deepfakex
@@ -134,7 +139,7 @@ cd C:\deepfakex
 git pull origin main
 
 $CLOUDRUN_URL = "<PASTE_CLOUDRUN_URL>"
-$ID_TOKEN = "<PASTE_ID_TOKEN>"
+$ID_TOKEN = "<PASTE_FRESH_ID_TOKEN>"
 
 python scripts/parity_check.py `
   --clip "samples/calibration/Heygen fake sample/fake.mp4" `
